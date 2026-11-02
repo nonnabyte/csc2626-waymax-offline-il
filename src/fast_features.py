@@ -5,6 +5,16 @@ so every rollout step does thousands of tiny GPU dispatches and syncs (~7.5 s of
 scenario). This version copies the state to host once per step and caches the static map
 arrays per scenario. Outputs match upstream (see test_fast_features.py), including its
 quirks, because the trained policies expect exactly those features.
+
+Variants (each checked against the data the policy was trained on, test_features_vs_training.py):
+  unified           MLP BC / CQL training features (stage_3_offline_rl preprocessing).
+  unified_upstream  upstream run_evaluation exactly. Differs from training in one way: when
+                    fewer than num_closest_agents other agents are valid, it appends the SDC
+                    itself as an "agent" (training skips it explicitly), so policies see an
+                    input they were never trained on.
+  stage26           Transformer BC training features (stage 2.6 preprocessing): no route,
+                    placeholder rules [dist_to_stop_sign, 0, TL unknown]; the SDC is appended
+                    as in its training data. (Upstream stage 2.7 evaluate drops it instead.)
 """
 import jax
 import numpy as np
@@ -13,7 +23,10 @@ from src.shared.utils import normalize_angle
 
 
 class FastFeaturizer:
-    def __init__(self, initial_state, map_data_dict, config):
+    def __init__(self, initial_state, map_data_dict, config, variant="unified"):
+        assert variant in ("unified", "unified_upstream", "stage26"), variant
+        self.variant = variant
+        self.skip_sdc_agent = variant == "unified"
         self.config = config
         self.map_data_dict = map_data_dict
         self.sdc = int(np.argmax(np.asarray(initial_state.object_metadata.is_sdc)))
@@ -79,7 +92,8 @@ class FastFeaturizer:
             acceleration, yaw_rate = 0.0, 0.0
         ego_features = np.array([current_speed, acceleration, yaw_rate], dtype=np.float32)
 
-        # 2. Agents: nearest valid agents by distance over all objects (stable sort, as jnp)
+        # 2. Agents: nearest valid agents by distance over all objects (stable sort, as jnp).
+        # The SDC gets distance inf, so it is only reached when fewer agents are valid.
         dist = np.linalg.norm(np.stack([x, y], axis=-1) - ego_pos, axis=1)
         dist[sdc] = np.inf
         order = np.argsort(dist, kind='stable')
@@ -89,6 +103,8 @@ class FastFeaturizer:
         for i in order:
             if n >= cfg.num_closest_agents:
                 break
+            if i == sdc and self.skip_sdc_agent:
+                continue
             if valid[i]:
                 type_vec = np.zeros(3, dtype=np.float32)
                 if self.object_types[i] in [1, 2, 3]:
@@ -104,6 +120,19 @@ class FastFeaturizer:
         lanes = self._closest_points(self.lane_points, ego_pos, rot_matrix, cfg.num_closest_map_points)
         crosswalks = self._closest_points(self.crosswalk_points, ego_pos, rot_matrix, cfg.num_closest_crosswalk_points)
 
+        dist_to_stop_sign = cfg.max_dist
+        if self.stop_positions is not None:
+            dist_to_stop_sign = np.min(np.linalg.norm(self.stop_positions - ego_pos, axis=1))
+
+        if self.variant == "stage26":
+            return {
+                'ego': ego_features,
+                'agents': agents,
+                'lanes': lanes,
+                'crosswalks': crosswalks,
+                'rules': np.array([dist_to_stop_sign, 0.0, 0.0, 0.0, 0.0, 1.0], dtype=np.float32),
+            }
+
         # 4. Route and rules
         goal = self.log_xy[-1]
         distance_to_goal = np.linalg.norm(goal - ego_pos)
@@ -113,10 +142,6 @@ class FastFeaturizer:
             dir_to_goal_ego /= dir_norm
         future = self.log_xy[np.clip(np.arange(ts + 5, ts + 51, 5), 0, 90)]
         route = np.dot(rot_matrix, (future - ego_pos).T).T
-
-        dist_to_stop_sign = cfg.max_dist
-        if self.stop_positions is not None:
-            dist_to_stop_sign = np.min(np.linalg.norm(self.stop_positions - ego_pos, axis=1))
 
         lane_id = self._current_lane_id(ego_pos, ego_heading)
         tl_state_enum = 0

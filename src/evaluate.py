@@ -1,7 +1,9 @@
 """Closed-loop evaluation: upstream run_evaluation with the fast featurizer.
 
 Same metrics and JSON output as upstream `src.stage_4_evaluation.run_evaluation`; only the
-per-step feature extraction is replaced by FastFeaturizer (~20x faster, same features).
+per-step feature extraction is replaced by FastFeaturizer (~20x faster). By default the
+features match what each policy was trained on; --upstream_features reproduces upstream
+run_evaluation exactly, which feeds bcs/cql the SDC as an extra agent (see fast_features.py).
 
 Run on CPU (CUDA_VISIBLE_DEVICES="" JAX_PLATFORMS=cpu, as jobs/eval.sbatch does): with the
 torch policy on GPU, rollouts are not reproducible (cuBLAS reduction order changes the
@@ -19,14 +21,18 @@ import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "WaymoOfflineRL"))
 from src.stage_4_evaluation import run_evaluation as ev
+from src.stage_2_7_transformer_bc.networks import TransformerBCModel
 from waymax import datatypes
 from fast_features import FastFeaturizer
+
+# Feature variant per model type: the Transformer BC (bct) was trained on stage 2.6 features.
+FEATURE_VARIANT = "unified"
 
 
 def run_single_rollout(env, initial_state, model, model_type, config, map_data_dict):
     """Upstream run_single_rollout with FastFeaturizer in place of state_to_feature_dict."""
     current_state = env.reset(initial_state)
-    featurize = FastFeaturizer(current_state, map_data_dict, config)
+    featurize = FastFeaturizer(current_state, map_data_dict, config, variant=FEATURE_VARIANT)
     sdc_index = featurize.sdc
     jit_step = jax.jit(env.step)
 
@@ -54,7 +60,8 @@ def run_single_rollout(env, initial_state, model, model_type, config, map_data_d
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Closed-loop evaluation (fast featurizer).")
-    parser.add_argument('--model_type', type=str, required=True, choices=['bcs', 'cql'])
+    parser.add_argument('--model_type', type=str, required=True, choices=['bcs', 'bct', 'cql'],
+                        help="bcs: MLP BC, bct: Transformer BC (stage 2.7), cql: CQL actor")
     parser.add_argument('--checkpoint_path', type=str, required=True)
     parser.add_argument('--scenario_dir', type=str,
                         default=os.path.expanduser('~/WaymoOfflineAgent/data/processed_validation'))
@@ -62,7 +69,13 @@ if __name__ == "__main__":
     parser.add_argument('--num_scenarios', type=int, default=-1, help="-1 for all")
     parser.add_argument('--scenario_list', type=str, default=None,
                         help="File of scenario ids (e.g. ../splits/test.txt); restricts --scenario_dir to them")
+    parser.add_argument('--upstream_features', action='store_true',
+                        help="bcs/cql: reproduce upstream run_evaluation features exactly (SDC-as-agent quirk)")
     args = parser.parse_args()
+    if args.upstream_features:
+        assert args.model_type in ('bcs', 'cql'), "--upstream_features applies to bcs/cql"
+        FEATURE_VARIANT = "unified_upstream"
+    print(f"features: {'stage26' if args.model_type == 'bct' else FEATURE_VARIANT}")
     if args.scenario_list:
         # upstream main() globs a directory, so expose the listed scenarios as symlinks
         ids = open(args.scenario_list).read().split()
@@ -75,4 +88,17 @@ if __name__ == "__main__":
         print(f"Evaluating {len(ids)} scenarios from {args.scenario_list}")
     print(f"policy device: {ev.TrainingConfig().device}, jax backend: {jax.default_backend()}")
     ev.run_single_rollout = run_single_rollout
-    ev.main(args)
+    if args.model_type == 'bct':
+        # Upstream main() only knows bcs/cql; a bct checkpoint is a plain state dict like bcs
+        # and the model has the same call signature, so load it through the bcs path.
+        ev.StructuredMLP_BC_Model = TransformerBCModel
+        FEATURE_VARIANT = "stage26"
+        args.model_type = 'bcs'
+        ev.main(args)
+        # record the real model type in the saved summary
+        import json
+        summary = json.load(open(args.output_path))
+        summary['model_type'] = 'bct'
+        json.dump(summary, open(args.output_path, 'w'), indent=4)
+    else:
+        ev.main(args)
