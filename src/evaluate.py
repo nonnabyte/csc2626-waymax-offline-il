@@ -2,8 +2,11 @@
 
 Same metrics and JSON output as upstream `src.stage_4_evaluation.run_evaluation`; only the
 per-step feature extraction is replaced by FastFeaturizer (~20x faster). By default the
-features match what each policy was trained on; --upstream_features reproduces upstream
-run_evaluation exactly, which feeds bcs/cql the SDC as an extra agent (see fast_features.py).
+inputs match what each policy was trained on; --upstream_features reproduces upstream
+run_evaluation exactly, which differs from training in two ways:
+  - bcs/cql get the SDC as an extra agent (see fast_features.py);
+  - cql gets raw states, although stage 3.1 trains on states normalized with
+    state_stats_structured.pt (the actor has no normalization of its own).
 
 Run on CPU (CUDA_VISIBLE_DEVICES="" JAX_PLATFORMS=cpu, as jobs/eval.sbatch does): with the
 torch policy on GPU, rollouts are not reproducible (cuBLAS reduction order changes the
@@ -27,6 +30,8 @@ from fast_features import FastFeaturizer
 
 # Feature variant per model type: the Transformer BC (bct) was trained on stage 2.6 features.
 FEATURE_VARIANT = "unified"
+# CQL state normalization (mean, std dicts on the policy device); None = feed raw states.
+STATE_STATS = None
 
 
 def run_single_rollout(env, initial_state, model, model_type, config, map_data_dict):
@@ -39,6 +44,9 @@ def run_single_rollout(env, initial_state, model, model_type, config, map_data_d
     for _ in range(current_state.remaining_timesteps):
         feature_dict = featurize(current_state)
         state_dict_tensor = {k: torch.from_numpy(v).to(config.device).unsqueeze(0) for k, v in feature_dict.items()}
+        if model_type == 'cql' and STATE_STATS is not None:
+            mean, std = STATE_STATS
+            state_dict_tensor = {k: (v - mean[k]) / std[k] for k, v in state_dict_tensor.items()}
 
         with torch.no_grad():
             if model_type == 'bcs':
@@ -70,11 +78,19 @@ if __name__ == "__main__":
     parser.add_argument('--scenario_list', type=str, default=None,
                         help="File of scenario ids (e.g. ../splits/test.txt); restricts --scenario_dir to them")
     parser.add_argument('--upstream_features', action='store_true',
-                        help="bcs/cql: reproduce upstream run_evaluation features exactly (SDC-as-agent quirk)")
+                        help="bcs/cql: reproduce upstream run_evaluation inputs exactly (see module doc)")
+    parser.add_argument('--state_stats', type=str, default=ev.TrainingConfig().state_stats_structured_path,
+                        help="cql: normalization stats the policy was trained with")
     args = parser.parse_args()
     if args.upstream_features:
         assert args.model_type in ('bcs', 'cql'), "--upstream_features applies to bcs/cql"
         FEATURE_VARIANT = "unified_upstream"
+    elif args.model_type == 'cql':
+        stats = torch.load(args.state_stats, weights_only=True)
+        device = ev.TrainingConfig().device
+        STATE_STATS = ({k: v.to(device) for k, v in stats['mean'].items()},
+                       {k: v.to(device) for k, v in stats['std'].items()})
+        print(f"cql states normalized with {args.state_stats}")
     print(f"features: {'stage26' if args.model_type == 'bct' else FEATURE_VARIANT}")
     if args.scenario_list:
         # upstream main() globs a directory, so expose the listed scenarios as symlinks
