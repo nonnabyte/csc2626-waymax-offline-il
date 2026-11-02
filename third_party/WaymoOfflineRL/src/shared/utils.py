@@ -164,7 +164,8 @@ def construct_state_from_npz(data) -> datatypes.SimulatorState:
         points_y.append(polyline[:, 1])
         points_z.append(polyline[:, 2])
         points_ids.extend([feature_id] * num_points)
-        points_types.extend([WAYMAX_LANE_SURFACE_STREET] * num_points) # Use a common Waymax lane type
+        lane_type = map_data_dict.get('lane_types', {}).get(feature_id, WAYMAX_LANE_SURFACE_STREET)
+        points_types.extend([lane_type] * num_points)
 
     # Process Road Lines
     for feature_id, polyline in map_data_dict['road_line_polylines'].items():
@@ -173,7 +174,8 @@ def construct_state_from_npz(data) -> datatypes.SimulatorState:
         points_y.append(polyline[:, 1])
         points_z.append(polyline[:, 2])
         points_ids.extend([feature_id] * num_points)
-        points_types.extend([WAYMAX_ROAD_LINE_UNKNOWN] * num_points) # Use a common Waymax line type
+        line_type = WAYMAX_ROAD_LINE_UNKNOWN + map_data_dict.get('road_line_types', {}).get(feature_id, 0)
+        points_types.extend([line_type] * num_points)
 
     # Process Road Edges
     for feature_id, polyline in map_data_dict['road_edge_polylines'].items():
@@ -182,7 +184,10 @@ def construct_state_from_npz(data) -> datatypes.SimulatorState:
         points_y.append(polyline[:, 1])
         points_z.append(polyline[:, 2])
         points_ids.extend([feature_id] * num_points)
-        points_types.extend([WAYMAX_ROAD_EDGE_UNKNOWN] * num_points) # Use a common Waymax edge type
+        # Old .npz files lack subtypes; default to BOUNDARY (+1). Waymax off-road ignores
+        # ROAD_EDGE_UNKNOWN, and WOMD road edges are boundary or median in practice.
+        edge_type = WAYMAX_ROAD_EDGE_UNKNOWN + map_data_dict.get('road_edge_types', {}).get(feature_id, 1)
+        points_types.extend([edge_type] * num_points)
 
     # Process Stop Signs
     for feature_id, stopsign_data in map_data_dict['stopsign_positions'].items():
@@ -214,14 +219,24 @@ def construct_state_from_npz(data) -> datatypes.SimulatorState:
         final_points_x, final_points_y, final_points_z, final_ids, final_types = [], [], [], [], []
         num_rg_points = 0
         
+    dirs = np.zeros((num_rg_points, 3), dtype=np.float32)
+    if num_rg_points > 1:
+        xyz = np.stack([final_points_x, final_points_y, final_points_z], axis=-1)
+        same_next = final_ids[1:] == final_ids[:-1]
+        dirs[:-1][same_next] = (xyz[1:] - xyz[:-1])[same_next]
+        last = np.where(~np.append(same_next, False) & np.insert(same_next, 0, False))[0]
+        dirs[last] = dirs[last - 1]
+        norms = np.linalg.norm(dirs, axis=-1, keepdims=True)
+        dirs = np.where(norms > 0, dirs / np.maximum(norms, 1e-6), 0.0).astype(np.float32)
+
     # Now, create the RoadgraphPoints object with the rich, Waymax-compatible types
     roadgraph_points = datatypes.RoadgraphPoints(
         x=jnp.array(final_points_x),
         y=jnp.array(final_points_y),
         z=jnp.array(final_points_z),
-        dir_x=jnp.zeros(num_rg_points, dtype=jnp.float32),
-        dir_y=jnp.zeros(num_rg_points, dtype=jnp.float32),
-        dir_z=jnp.zeros(num_rg_points, dtype=jnp.float32),
+        dir_x=jnp.array(dirs[:, 0]),
+        dir_y=jnp.array(dirs[:, 1]),
+        dir_z=jnp.array(dirs[:, 2]),
         valid=jnp.ones(num_rg_points, dtype=bool),
         ids=jnp.array(final_ids),
         types=jnp.array(final_types), # This now contains the correct Waymax enums

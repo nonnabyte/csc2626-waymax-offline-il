@@ -13,6 +13,7 @@ from jax import numpy as jnp
 import numpy as np
 
 from waymax import datatypes
+from waymax.metrics import roadgraph as roadgraph_metrics
 from waymax.utils.geometry import compute_pairwise_overlaps
 from waymax.utils import geometry
 
@@ -75,39 +76,26 @@ def check_collision(
 
 def check_off_road(
     state: datatypes.SimulatorState,
-    sdc_index: int
+    sdc_index: int,
+    first_sim_step: int = 11,
 ) -> bool:
     """
-    Checks if the SDC has driven off the road at any point during the rollout.
+    Checks if the SDC drove off the road at any simulated step.
+
+    Uses Waymax's signed-distance test: off-road if any bounding-box corner is on the
+    outer side of the nearest road edge (boundary or median). Only steps the policy
+    controlled are checked (WOMD current_time_index is 10, so from step 11 on).
+
+    Replaces the upstream check, which (a) looked for edge types 15/16 while the state
+    builder labelled every edge 14, so it never fired, and (b) flagged a scenario when the
+    SDC got more than OFF_ROAD_THRESHOLD metres away from every edge point, which is
+    true for normal driving in wide roads.
     """
-    # This function is already correct as it uses the .xy property.
-    sdc_positions = state.sim_trajectory.xy[sdc_index]
-    
-    rg_points = state.roadgraph_points
-    # We need to find the correct enum for ROAD_EDGE. A safer way is to check multiple.
-    ROAD_EDGE_TYPES = jnp.array([15, 16]) # ROAD_EDGE_BOUNDARY, ROAD_EDGE_MEDIAN
-    
-    edge_mask = jnp.isin(rg_points.types, ROAD_EDGE_TYPES)
-    if not edge_mask.any():
-        return False
-        
-    road_edge_points = jnp.stack([rg_points.x[edge_mask], rg_points.y[edge_mask]], axis=-1)
-    
-    def min_dist_to_edges(point):
-        return jnp.min(jnp.linalg.norm(road_edge_points - point, axis=1))
-
-    min_distances_over_time = jax.vmap(min_dist_to_edges)(sdc_positions)
-    
-    # We only care about timesteps where the SDC was valid
-    sdc_valid_mask = state.sim_trajectory.valid[sdc_index]
-    valid_distances = min_distances_over_time[sdc_valid_mask]
-    
-    if valid_distances.shape[0] == 0:
-        return False
-
-    max_dist_from_road = jnp.max(valid_distances)
-    
-    return bool(max_dist_from_road > OFF_ROAD_THRESHOLD)
+    traj = jax.tree_util.tree_map(lambda x: x[sdc_index, :, None, None], state.sim_trajectory)
+    offroad = jax.vmap(lambda tr: roadgraph_metrics.is_offroad(tr, state.roadgraph_points))(traj)[:, 0]
+    steps = jnp.arange(offroad.shape[0])
+    checked = state.sim_trajectory.valid[sdc_index] & (steps >= first_sim_step)
+    return bool(jnp.any(offroad & checked))
 
 def check_goal_completion(
     state: datatypes.SimulatorState,
