@@ -155,8 +155,9 @@ def train_cql(args, config, train, run_dir, writer):
                 writer.add_scalar("Reward/Mean", reward.mean().item(), step)
             step += 1
         trainer.save(os.path.join(run_dir, "models", f"cql_epoch_{epoch + 1}.pth"))
-        print(f"Epoch {epoch + 1}/{config.num_epochs} -> step {step}, critic {losses['critic_loss']:.3f}, "
-              f"actor {losses['actor_loss']:.3f}, alpha {losses['alpha']:.3f} ({time.time() - t0:.0f}s)", flush=True)
+        print(f"Epoch {epoch + 1}/{config.num_epochs} -> step {step}, critic {float(losses['critic_loss']):.3f}, "
+              f"actor {float(losses['actor_loss']):.3f}, alpha {float(losses['alpha']):.3f} "
+              f"({time.time() - t0:.0f}s)", flush=True)
 
 
 def main(args):
