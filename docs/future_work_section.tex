@@ -1,0 +1,14 @@
+\section*{Future work: learning to select from the planner's own failures}
+
+Our five arms all predict a single action. A natural next step is a multimodal planner that proposes several plans, plus a selector that picks one, trained on the planner's own closed-loop failures.
+
+\textbf{Idea.} A diffusion planner samples $K$ candidate plans at each replanning step. A failure critic $f_\phi(s, \tau) \approx P(\text{failure} \mid s, \tau)$ scores each one, and the planner executes
+\[
+\tau^* = \arg\max_i \big[\, \mathrm{prog}(\tau_i) - \lambda\, f_\phi(s, \tau_i) \,\big].
+\]
+
+\textbf{Self-mined labels.} We run the planner closed-loop in Waymax, branch the simulator at the states it actually reaches, execute every candidate, and label those that collide or leave the road. We then mine again with the reranked planner, as in DAgger. No reward design or human labels are needed, and the generator is never retrained.
+
+\textbf{Comparisons.} The same diffusion planner with (i) one sample, (ii) a CQL critic as selector, as in IDQL, (iii) the failure critic, (iv) a rule-based scorer that predicts agents at constant velocity and checks collisions and road boundaries, and (v) an oracle that sees the simulated outcome of every candidate. The rule-based scorer is essential: under log replay, short-horizon failures are largely geometric, so the learned critic must beat it to count as a result. The oracle gap measures how much any selector could gain from the planner's own samples.
+
+\textbf{Why not now.} It depends on a diffusion planner that works closed-loop in Waymax, adds a mining loop per seed, and introduces new hyperparameters ($K$, $\lambda$, sampling steps) that need their own tuning. Within the course timeline this would cut into the seeds and tuning that make our main comparison fair. It is also best tested with reactive agents, where failures depend on interaction rather than on logged futures.

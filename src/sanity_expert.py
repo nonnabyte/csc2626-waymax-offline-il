@@ -12,7 +12,7 @@ import pandas as pd
 import jax
 from jax import numpy as jnp
 
-sys.path.insert(0, "/w/20262/mnonna/repos/WaymoOfflineRL")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "WaymoOfflineRL"))
 from src.shared.utils import construct_state_from_npz
 import src.stage_4_evaluation.metrics as repo_metrics
 from waymax import agents, config as _config, dynamics, env as _env
