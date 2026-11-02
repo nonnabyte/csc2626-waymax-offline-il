@@ -1,0 +1,12 @@
+# Data, checkpoints and outputs live on /w, never in git
+*.npz
+*.tfrecord*
+*.pth
+*.pt
+*.ckpt
+data/
+outputs/
+runs/
+logs/
+__pycache__/
+.ipynb_checkpoints/
