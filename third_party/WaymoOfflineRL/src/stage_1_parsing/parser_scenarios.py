@@ -138,7 +138,7 @@ def main():
     for data_split in ['training', 'validation']:
         
         # --- Configure paths for the current split ---
-        input_dir = f'/mnt/d/waymo_datasets/uncompressed/scenario/{data_split}/'
+        input_dir = os.path.join(os.environ.get('WOMD_RAW', '/mnt/d/waymo_datasets/uncompressed/scenario'), data_split)
         output_dir = os.path.expanduser(f'~/WaymoOfflineAgent/data/processed_{data_split}')
         os.makedirs(output_dir, exist_ok=True)
         
