@@ -1,0 +1,195 @@
+"""Upstream BC / CQL training on packed in-memory data (see pack_data.py).
+
+Same networks, loss, optimizer, CQL trainer, sampling rule and checkpointing as the
+upstream trainers; only data loading differs (upstream unpickles every scenario file every
+epoch, which is I/O-bound on NFS):
+  bcs  StructuredMLP_BC_Model, WeightedMSELoss, AdamW(wd=1e-5). Each epoch: every training
+       scenario, k=2 random timesteps (stage 2.8 StochasticEpochBCDataset). Val: all val
+       samples; best val loss -> model.pth (as upstream), last epoch -> model_last.pth.
+  bct  TransformerBCModel, same loss/optimizer. Each epoch: scenarios in random order, all
+       of each scenario's timesteps consecutively (stage 2.7 IterableBCDataset).
+  cql  stage 3.1 CQLTrainer.train_step on normalized states. Each epoch: every scenario with
+       >= 2 samples, k=2 transitions (sample i -> i+1, done if next timestep == 89), reward
+       = compute_reward(state) precomputed at packing (stage 3.1 StochasticEpochRLDataset).
+       Checkpoint every epoch -> models/cql_epoch_{N}.pth.
+
+Usage: python train_fast.py --algo bcs --seed 0 --epochs 500 --lr 1e-4 --run_dir DIR
+"""
+import argparse, json, os, shutil, subprocess, sys, time
+
+import numpy as np
+import torch
+from torch.utils.tensorboard import SummaryWriter
+
+SRC = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(SRC, "..", "third_party", "WaymoOfflineRL"))
+from src.shared.utils import TrainingConfig, WeightedMSELoss
+
+PACKED = os.path.expanduser("~/WaymoOfflineAgent/data/packed")
+FORMAT = {"bcs": "cql", "cql": "cql", "bct": "bcs"}  # which packed format each algo trains on
+
+
+class PackedData:
+    """All samples of one packed format/split, held in (CPU) memory as torch tensors."""
+
+    def __init__(self, path):
+        meta = json.load(open(os.path.join(path, "meta.json")))
+        self.n = meta["n_samples"]
+        self.fields = {}
+        for k, m in meta["fields"].items():
+            a = np.fromfile(os.path.join(path, f"{k}.bin"), dtype=m["dtype"]).reshape([self.n] + m["shape"])
+            self.fields[k] = torch.from_numpy(a)
+        self.offsets = np.load(os.path.join(path, "offsets.npy"))
+        self.sizes = np.diff(self.offsets)
+        self.timestep = self.fields.pop("timestep").numpy()
+        self.state_keys = [k for k in self.fields if k not in ("action", "reward")]
+        print(f"loaded {path}: {len(self.sizes)} scenarios, {self.n} samples", flush=True)
+
+    def k_per_scenario(self, rng, k=2, transitions=False):
+        """Upstream stochastic epoch: k distinct random positions per scenario (with
+        replacement only if it has fewer than k), scenarios in random order. With
+        transitions, positions are 0..n-2 (sample i -> i+1) and scenarios with n < 2 are skipped."""
+        assert k == 2
+        n = self.sizes - 1 if transitions else self.sizes
+        start = self.offsets[:-1]
+        if transitions:
+            start, n = start[n > 0], n[n > 0]
+        a = (rng.random(len(n)) * n).astype(np.int64)
+        b = (rng.random(len(n)) * np.maximum(n - 1, 1)).astype(np.int64)
+        b = np.where(n > 1, b + (b >= a), a)  # distinct when possible
+        idx = np.stack([start + a, start + b], axis=1)
+        return idx[rng.permutation(len(idx))].reshape(-1)
+
+    def all_by_scenario(self, rng):
+        """Upstream stage 2.7 epoch: shuffled scenarios, each one's samples in order."""
+        order = rng.permutation(len(self.sizes))
+        sizes = self.sizes[order]
+        starts = np.repeat(self.offsets[:-1][order] - np.cumsum(sizes) + sizes, sizes)
+        return starts + np.arange(sizes.sum())
+
+    def states(self, idx, device):
+        t = torch.from_numpy(idx)
+        return {k: self.fields[k][t].to(device, non_blocking=True) for k in self.state_keys}
+
+    def get(self, name, idx, device):
+        return self.fields[name][torch.from_numpy(idx)].to(device, non_blocking=True)
+
+
+def batches(idx, batch_size):
+    for s in range(0, len(idx), batch_size):
+        yield idx[s:s + batch_size]
+
+
+def train_bc(args, config, train, val, run_dir, writer):
+    if args.algo == "bcs":
+        from src.stage_2_8_structured_mlp_bc.networks import StructuredMLP_BC_Model as Model
+    else:
+        from src.stage_2_7_transformer_bc.networks import TransformerBCModel as Model
+    device, rng = config.device, np.random.default_rng(args.seed)
+    model = Model(config).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=1e-5)
+    loss_fn = WeightedMSELoss(os.path.join(run_dir, "action_weights_stage_2_6.pt")).to(device)
+    val_idx = np.arange(val.n)
+    best = float("inf")
+    for epoch in range(config.num_epochs):
+        t0 = time.time()
+        idx = train.k_per_scenario(rng) if args.algo == "bcs" else train.all_by_scenario(rng)
+        model.train()
+        total, nb = 0.0, 0
+        for b in batches(idx, config.batch_size):
+            optimizer.zero_grad()
+            loss = loss_fn(model(train.states(b, device)), train.get("action", b, device))
+            loss.backward()
+            optimizer.step()
+            total += loss.item(); nb += 1
+        model.eval()
+        vtotal, vnb, preds = 0.0, 0, []
+        with torch.no_grad():
+            for b in batches(val_idx, config.batch_size):
+                pred = model(val.states(b, device))
+                vtotal += loss_fn(pred, val.get("action", b, device)).item(); vnb += 1
+                preds.append(pred.cpu())
+        tr, va = total / nb, vtotal / vnb
+        preds = torch.cat(preds).numpy()
+        writer.add_scalar("Loss/Train", tr, epoch)
+        writer.add_scalar("Loss/Validation", va, epoch)
+        writer.add_scalar("Action/Pred_Accel_Mean", preds[:, 0].mean(), epoch)
+        writer.add_scalar("Action/Pred_Accel_Std", preds[:, 0].std(), epoch)
+        writer.add_scalar("Action/Pred_Steer_Mean", preds[:, 1].mean(), epoch)
+        writer.add_scalar("Action/Pred_Steer_Std", preds[:, 1].std(), epoch)
+        writer.add_scalar("Performance/Epoch_Time_seconds", time.time() - t0, epoch)
+        msg = f"Epoch {epoch + 1}/{config.num_epochs} -> Train Loss: {tr:.6f}, Val Loss: {va:.6f} ({time.time() - t0:.0f}s)"
+        if va < best:
+            best = va
+            torch.save(model.state_dict(), os.path.join(run_dir, "model.pth"))
+            msg += " -> best"
+        print(msg, flush=True)
+    torch.save(model.state_dict(), os.path.join(run_dir, "model_last.pth"))
+
+
+def train_cql(args, config, train, run_dir, writer):
+    from src.stage_3_1_structured_mlp_cql.cql_trainer import CQLTrainer
+    device, rng = config.device, np.random.default_rng(args.seed)
+    stats = torch.load(config.state_stats_structured_path, weights_only=True)
+    mean = {k: v.to(device) for k, v in stats["mean"].items()}
+    std = {k: v.to(device) for k, v in stats["std"].items()}
+    norm = lambda s: {k: (v - mean[k]) / std[k] for k, v in s.items()}
+    trainer = CQLTrainer(config=config, device=device)
+    os.makedirs(os.path.join(run_dir, "models"), exist_ok=True)
+    step = 0
+    for epoch in range(config.num_epochs):
+        t0 = time.time()
+        idx = train.k_per_scenario(rng, transitions=True)
+        for i, b in enumerate(batches(idx, config.batch_size)):
+            nxt = b + 1
+            reward = train.get("reward", b, device)
+            done = torch.from_numpy((train.timestep[nxt] == 89).astype(np.float32)).to(device)
+            losses = trainer.train_step((norm(train.states(b, device)), train.get("action", b, device), reward,
+                                         norm(train.states(nxt, device)), done))
+            if (i + 1) % 50 == 0:
+                writer.add_scalar("Loss/Critic_Loss", losses["critic_loss"], step)
+                writer.add_scalar("Loss/Actor_Loss", losses["actor_loss"], step)
+                writer.add_scalar("Loss/Alpha_Loss", losses["alpha_loss"], step)
+                writer.add_scalar("Parameters/Alpha", losses["alpha"], step)
+                writer.add_scalar("CQL/CQL_Term_Q1", losses["cql_loss_q1"], step)
+                writer.add_scalar("Reward/Mean", reward.mean().item(), step)
+            step += 1
+        trainer.save(os.path.join(run_dir, "models", f"cql_epoch_{epoch + 1}.pth"))
+        print(f"Epoch {epoch + 1}/{config.num_epochs} -> step {step}, critic {losses['critic_loss']:.3f}, "
+              f"actor {losses['actor_loss']:.3f}, alpha {losses['alpha']:.3f} ({time.time() - t0:.0f}s)", flush=True)
+
+
+def main(args):
+    os.makedirs(args.run_dir, exist_ok=False)
+    np.random.seed(args.seed); torch.manual_seed(args.seed); torch.cuda.manual_seed_all(args.seed)
+    config = TrainingConfig()
+    config.learning_rate, config.num_epochs, config.batch_size = args.lr, args.epochs, args.batch_size
+    shutil.copy(os.path.join(args.derived, "action_weights_stage_2_6.pt"), args.run_dir)
+    config.state_stats_structured_path = os.path.join(args.run_dir, "state_stats_structured.pt")
+    shutil.copy(os.path.join(args.derived, "state_stats_structured.pt"), config.state_stats_structured_path)
+    commit = subprocess.run(["git", "-C", SRC, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+    with open(os.path.join(args.run_dir, "run_args.json"), "w") as f:
+        json.dump({**vars(args), "commit": commit, "config": str(config)}, f, indent=2)
+    writer = SummaryWriter(os.path.join(args.run_dir, "tb"))
+    fmt = FORMAT[args.algo]
+    train = PackedData(args.train_data or os.path.join(PACKED, f"{fmt}_train"))
+    if args.algo == "cql":
+        train_cql(args, config, train, args.run_dir, writer)
+    else:
+        val = PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val"))
+        train_bc(args, config, train, val, args.run_dir, writer)
+    writer.close()
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--algo", required=True, choices=["bcs", "bct", "cql"])
+    p.add_argument("--seed", type=int, required=True)
+    p.add_argument("--run_dir", required=True)
+    p.add_argument("--epochs", type=int, required=True)
+    p.add_argument("--lr", type=float, required=True)
+    p.add_argument("--batch_size", type=int, default=1024)
+    p.add_argument("--derived", default="/w/20262/mnonna/ckpt/derived")
+    p.add_argument("--train_data", default=None, help="packed dir (default packed/FORMAT_train)")
+    p.add_argument("--val_data", default=None, help="packed dir (default packed/FORMAT_val)")
+    main(p.parse_args())

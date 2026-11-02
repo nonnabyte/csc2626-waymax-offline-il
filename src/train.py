@@ -42,6 +42,8 @@ def main(args):
     shutil.copy(os.path.join(args.derived, "action_weights_stage_2_6.pt"), args.run_dir)
     config.state_stats_structured_path = os.path.join(args.run_dir, "state_stats_structured.pt")
     shutil.copy(os.path.join(args.derived, "state_stats_structured.pt"), config.state_stats_structured_path)
+    if args.train_dir:  # e.g. a directory of symlinks to a subset of scenarios
+        config.cql_preprocess_dir = config.bcs_preprocess_train_dir = args.train_dir
 
     commit = subprocess.run(["git", "-C", SRC, "rev-parse", "--short", "HEAD"],
                             capture_output=True, text=True).stdout.strip()
@@ -63,4 +65,5 @@ if __name__ == "__main__":
     p.add_argument("--num_workers", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 8)) - 1)
     p.add_argument("--derived", default="/w/20262/mnonna/ckpt/derived",
                    help="dir with action_weights_stage_2_6.pt and state_stats_structured.pt")
+    p.add_argument("--train_dir", default=None, help="override the training .pt directory")
     main(p.parse_args())
