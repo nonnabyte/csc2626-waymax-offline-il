@@ -1,13 +1,17 @@
 """Closed-loop evaluation: upstream run_evaluation with the fast featurizer.
 
-Same CLI, metrics and JSON output as upstream `src.stage_4_evaluation.run_evaluation`; only
-the per-step feature extraction is replaced by FastFeaturizer (~20x faster, same features).
+Same metrics and JSON output as upstream `src.stage_4_evaluation.run_evaluation`; only the
+per-step feature extraction is replaced by FastFeaturizer (~20x faster, same features).
+
+Run on CPU (CUDA_VISIBLE_DEVICES="" JAX_PLATFORMS=cpu, as jobs/eval.sbatch does): with the
+torch policy on GPU, rollouts are not reproducible (cuBLAS reduction order changes the
+actions slightly and closed loop amplifies it); on CPU they are bit-identical and faster.
 
 Usage:
   python evaluate.py --model_type bcs --checkpoint_path PATH --output_path OUT.json \
-      [--scenario_dir DIR] [--num_scenarios N]
+      [--scenario_list ../splits/test.txt | --scenario_dir DIR --num_scenarios N]
 """
-import argparse, os, sys
+import argparse, os, sys, tempfile
 
 import jax
 from jax import numpy as jnp
@@ -56,5 +60,19 @@ if __name__ == "__main__":
                         default=os.path.expanduser('~/WaymoOfflineAgent/data/processed_validation'))
     parser.add_argument('--output_path', type=str, required=True)
     parser.add_argument('--num_scenarios', type=int, default=-1, help="-1 for all")
+    parser.add_argument('--scenario_list', type=str, default=None,
+                        help="File of scenario ids (e.g. ../splits/test.txt); restricts --scenario_dir to them")
+    args = parser.parse_args()
+    if args.scenario_list:
+        # upstream main() globs a directory, so expose the listed scenarios as symlinks
+        ids = open(args.scenario_list).read().split()
+        linked = tempfile.mkdtemp(prefix="eval_scenarios_")
+        for sid in ids:
+            src = os.path.join(args.scenario_dir, sid + '.npz')
+            assert os.path.exists(src), f"missing scenario {src}"
+            os.symlink(src, os.path.join(linked, sid + '.npz'))
+        args.scenario_dir = linked
+        print(f"Evaluating {len(ids)} scenarios from {args.scenario_list}")
+    print(f"policy device: {ev.TrainingConfig().device}, jax backend: {jax.default_backend()}")
     ev.run_single_rollout = run_single_rollout
-    ev.main(parser.parse_args())
+    ev.main(args)
