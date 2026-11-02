@@ -87,20 +87,26 @@ def process_single_file(file_path_tuple):
             # D. Static Map Data
             map_data = {
                 'lane_polylines': {}, 'road_line_polylines': {}, 'road_edge_polylines': {},
-                'crosswalk_polygons': {}, 'stopsign_positions': {}, 'lane_connectivity': {}
+                'crosswalk_polygons': {}, 'stopsign_positions': {}, 'lane_connectivity': {},
+                # WOMD proto subtypes (e.g. road edge BOUNDARY=1 / MEDIAN=2), needed to build
+                # Waymax roadgraph types faithfully.
+                'lane_types': {}, 'road_line_types': {}, 'road_edge_types': {}
             }
             for feature in scenario.map_features:
                 feature_id = feature.id
                 if feature.HasField('lane'):
                     map_data['lane_polylines'][feature_id] = np.array([[p.x, p.y, p.z] for p in feature.lane.polyline], dtype=np.float32)
+                    map_data['lane_types'][feature_id] = int(feature.lane.type)
                     map_data['lane_connectivity'][feature_id] = {
                         'left_neighbors': [n.feature_id for n in feature.lane.left_neighbors],
                         'right_neighbors': [n.feature_id for n in feature.lane.right_neighbors]
                     }
                 elif feature.HasField('road_line'):
                     map_data['road_line_polylines'][feature_id] = np.array([[p.x, p.y, p.z] for p in feature.road_line.polyline], dtype=np.float32)
+                    map_data['road_line_types'][feature_id] = int(feature.road_line.type)
                 elif feature.HasField('road_edge'):
                     map_data['road_edge_polylines'][feature_id] = np.array([[p.x, p.y, p.z] for p in feature.road_edge.polyline], dtype=np.float32)
+                    map_data['road_edge_types'][feature_id] = int(feature.road_edge.type)
                 elif feature.HasField('crosswalk'):
                     map_data['crosswalk_polygons'][feature_id] = np.array([[p.x, p.y, p.z] for p in feature.crosswalk.polygon], dtype=np.float32)
                 elif feature.HasField('stop_sign'):
