@@ -16,16 +16,17 @@ Key dates: presentation **Dec 8**, final report **Dec 10**.
 ## Steps
 
 ### Step 0 — Cluster and environment setup (Nov 1–2)
-- [ ] Set up a Python 3.10/3.11 env on `/w/20262/mnonna` (system Python is 3.14, too new for JAX/Waymax).
-- [ ] Install Waymax and V-Max (JAX) plus PyTorch. Clone WaymoOfflineRL.
-- [ ] Get WOMD access (register at waymo.com/open), install `gcloud`, download the scenario-format training and validation shards to `/w/20262/mnonna/womd`.
-- [ ] Smoke test: one `sbatch` job on `gpunodes` that loads a scenario and steps Waymax on the GPU.
+- [x] Set up a Python 3.10/3.11 env on `/w/20262/mnonna` (system Python is 3.14, too new for JAX/Waymax).
+- [x] Install Waymax and V-Max (JAX) plus PyTorch. Clone WaymoOfflineRL.
+- [x] Get WOMD access (register at waymo.com/open), install `gcloud`, download the scenario-format training and validation shards to `/w/20262/mnonna/womd`.
+- [x] Smoke test: one `sbatch` job on `gpunodes` that loads a scenario and steps Waymax on the GPU.
 
 ### Step 1 — Reproduction gate (Nov 2–7)
-- [ ] Preprocess WOMD with the WaymoOfflineRL pipeline.
-- [ ] Retrain the published Transformer BC (Arm 1) and CQL. Build an eval harness that reports all metrics on 1,000 scenarios.
-- [ ] Validate the off-road metric (drivable side, not just distance to the road edge).
-- [ ] **Gate (Nov 7):** compare with the published numbers (BC 17.3% / 31.1% collision, CQL 54.4% / 4.1%). If they don't match, our numbers become the reference and the gap becomes a finding.
+- [x] Preprocess WOMD with the WaymoOfflineRL pipeline.
+- [x] Retrain the published Transformer BC (Arm 1) and CQL. Build an eval harness that reports all metrics on 1,000 scenarios.
+- [x] Validate the off-road metric (drivable side, not just distance to the road edge).
+- [x] **Gate:** compare with the published numbers (BC 17.3% / 31.1% collision, CQL 54.4% / 4.1%). If they don't match, our numbers become the reference and the gap becomes a finding.
+  - **Outcome:** Transformer BC and the author's eval files reproduce; the paper table's CQL 54.4% does not (retrained CQL 22.8%, BC 40.3%, BC > CQL in every seed). Our numbers are the reference. Results and findings: [step1_results.md](step1_results.md).
 
 ### Step 2 — Capacity check and strong BC (Nov 8–12)
 - [ ] Capacity check (see the rules table) and freeze the architecture.
@@ -78,8 +79,6 @@ Request a type with `--gres=gpu:rtx_4090:1`, or use `--gres=gpu:1` for any GPU (
 - `/u/mnonna`: home, small files and code.
 - `/w/20262/mnonna`: 1.4 TB free. Put the env, the WOMD data, checkpoints and logs here.
 - Node `/tmp` is RAM-backed, so don't write big files to it.
-
-**Housekeeping:** an old job `222498` (`wan22-a14b`) is stuck forever (its dependency failed). Cancel it with `scancel 222498` when convenient.
 
 **Job template** (`train.sbatch`)
 ```bash
