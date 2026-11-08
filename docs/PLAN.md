@@ -8,7 +8,7 @@ Key dates: presentation **Dec 8**, final report **Dec 10**.
 
 | Feedback | Rule |
 |---|---|
-| Policy class fixed *and* large enough | One Transformer for all arms. Before tuning, run a capacity check on BC and CQL: base vs 2× width/depth. Pick the size where the larger model no longer helps on the validation set. |
+| Policy class fixed *and* large enough | One policy for all arms: the stage 3.1 CQL Actor (`src/policy.py`) on the MLP BC / CQL inputs (route, goal, rules), normalized states. The Transformer's stage 2.6 inputs lack route and goal (Step 1). Before tuning, run a capacity check on BC and CQL: width 256/512 × depth 2/4, 3 seeds, val only. Pick the size where the larger model no longer helps on the validation set. |
 | Tune each method fairly | Same sweep budget per arm (e.g. 6 configs). Each arm sweeps its own LR plus its key knob: CQL α, hinge margin m and β, RWBC temperature τ. Select on a **validation split** that is separate from the 1,000 test scenarios. |
 | More than 3 seeds | **5 seeds** per arm at the chosen config. |
 | Enough eval rollouts | Every seed is evaluated on all **1,000** test scenarios. Hard-scenario subset = 200. |
