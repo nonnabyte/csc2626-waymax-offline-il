@@ -27,6 +27,7 @@ from src.stage_4_evaluation import run_evaluation as ev
 from src.stage_2_7_transformer_bc.networks import TransformerBCModel
 from waymax import datatypes
 from fast_features import FastFeaturizer
+import policy
 
 # Feature variant per model type: the Transformer BC (bct) was trained on stage 2.6 features.
 FEATURE_VARIANT = "unified"
@@ -81,7 +82,11 @@ if __name__ == "__main__":
                         help="bcs/cql: reproduce upstream run_evaluation inputs exactly (see module doc)")
     parser.add_argument('--state_stats', type=str, default=ev.TrainingConfig().state_stats_structured_path,
                         help="cql: normalization stats the policy was trained with")
+    parser.add_argument('--width', type=int, default=policy.BASE_WIDTH, help="cql: actor width (policy.py)")
+    parser.add_argument('--depth', type=int, default=policy.BASE_DEPTH, help="cql: actor depth (policy.py)")
     args = parser.parse_args()
+    # cql checkpoints (CQL and bca runs) hold a policy.py actor; upstream main() builds CQL_Actor(config)
+    ev.CQL_Actor = lambda c: policy.sized_actor(c, args.width, args.depth)
     if args.upstream_features:
         assert args.model_type in ('bcs', 'cql'), "--upstream_features applies to bcs/cql"
         FEATURE_VARIANT = "unified_upstream"
