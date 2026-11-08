@@ -16,7 +16,9 @@ epoch, which is I/O-bound on NFS):
        of policy.py, i.e. the stage 3.1 Actor's deterministic action, on normalized states
        like cql. Checkpoints use the CQL format ({'actor_state_dict': ...}) so they evaluate
        with --model_type cql.
---width/--depth resize the stage 3.1 Actor/Critic (bca, cql); 256/2 is upstream.
+  sbc  bca plus the strong-BC training augmentations of augment.py (--ego_dropout,
+       --perturb_prob, --perturb_lat, --perturb_yaw); validation is unaugmented.
+--width/--depth resize the stage 3.1 Actor/Critic (bca, sbc, cql); 256/2 is upstream.
 
 Usage: python train_fast.py --algo bcs --seed 0 --epochs 500 --lr 1e-4 --run_dir DIR
 """
@@ -30,9 +32,10 @@ SRC = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(SRC, "..", "third_party", "WaymoOfflineRL"))
 from src.shared.utils import TrainingConfig, WeightedMSELoss
 import policy
+from augment import StrongBCAugment
 
 PACKED = os.path.expanduser("~/WaymoOfflineAgent/data/packed")
-FORMAT = {"bcs": "cql", "bca": "cql", "cql": "cql", "bct": "bcs"}  # which packed format each algo trains on
+FORMAT = {"bcs": "cql", "bca": "cql", "sbc": "cql", "cql": "cql", "bct": "bcs"}  # which packed format each algo trains on
 
 
 def state_normalizer(config, device):
@@ -95,12 +98,20 @@ def batches(idx, batch_size):
 
 def train_bc(args, config, train, val, run_dir, writer):
     device, rng = config.device, np.random.default_rng(args.seed)
-    if args.algo == "bca":
+    augment = lambda s, a: (s, a)
+    if args.algo in ("bca", "sbc"):
         model = policy.sized_actor(config, args.width, args.depth).to(device)
         norm = state_normalizer(config, device)
         predict = lambda s: policy.deterministic_action(model, norm(s))
         save = lambda path: torch.save({"actor_state_dict": model.state_dict()}, path)
         print(f"policy: width {args.width}, depth {args.depth}, {policy.n_params(model)} params", flush=True)
+        if args.algo == "sbc":
+            ego_mean = torch.load(config.state_stats_structured_path, weights_only=True)["mean"]["ego"].to(device)
+            g = torch.Generator(device=device); g.manual_seed(args.seed)
+            augment = StrongBCAugment(ego_mean, args.ego_dropout, args.perturb_prob, args.perturb_lat,
+                                      args.perturb_yaw, generator=g)
+            print(f"strong BC: ego_dropout {args.ego_dropout}, perturb_prob {args.perturb_prob}, "
+                  f"lat {args.perturb_lat} m, yaw {args.perturb_yaw} rad", flush=True)
     else:
         if args.algo == "bcs":
             from src.stage_2_8_structured_mlp_bc.networks import StructuredMLP_BC_Model as Model
@@ -120,7 +131,8 @@ def train_bc(args, config, train, val, run_dir, writer):
         total, nb = 0.0, 0
         for b in batches(idx, config.batch_size):
             optimizer.zero_grad()
-            loss = loss_fn(predict(train.states(b, device)), train.get("action", b, device))
+            states, action = augment(train.states(b, device), train.get("action", b, device))
+            loss = loss_fn(predict(states), action)
             loss.backward()
             optimizer.step()
             total += loss.item(); nb += 1
@@ -208,7 +220,7 @@ def main(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--algo", required=True, choices=["bcs", "bca", "bct", "cql"])
+    p.add_argument("--algo", required=True, choices=["bcs", "bca", "sbc", "bct", "cql"])
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--run_dir", required=True)
     p.add_argument("--epochs", type=int, required=True)
@@ -216,6 +228,10 @@ if __name__ == "__main__":
     p.add_argument("--batch_size", type=int, default=1024)
     p.add_argument("--width", type=int, default=policy.BASE_WIDTH, help="bca/cql policy width")
     p.add_argument("--depth", type=int, default=policy.BASE_DEPTH, help="bca/cql policy depth")
+    p.add_argument("--ego_dropout", type=float, default=0.0, help="sbc: P(drop ego accel/yaw rate)")
+    p.add_argument("--perturb_prob", type=float, default=0.0, help="sbc: P(perturb ego pose)")
+    p.add_argument("--perturb_lat", type=float, default=1.0, help="sbc: max lateral offset (m)")
+    p.add_argument("--perturb_yaw", type=float, default=0.1, help="sbc: max heading offset (rad)")
     p.add_argument("--derived", default="/w/20262/mnonna/ckpt/derived")
     p.add_argument("--train_data", default=None, help="packed dir (default packed/FORMAT_train)")
     p.add_argument("--val_data", default=None, help="packed dir (default packed/FORMAT_val)")
