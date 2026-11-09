@@ -11,7 +11,8 @@ epoch, which is I/O-bound on NFS):
   cql  stage 3.1 CQLTrainer.train_step on normalized states. Each epoch: every scenario with
        >= 2 samples, k=2 transitions (sample i -> i+1, done if next timestep == 89), reward
        = compute_reward(state) precomputed at packing (stage 3.1 StochasticEpochRLDataset).
-       Checkpoint every epoch -> models/cql_epoch_{N}.pth.
+       Checkpoint every epoch -> models/cql_epoch_{N}.pth. --ego_dropout applies the sbc ego
+       dropout to states and next states (independently).
   bca  bcs training (loss, optimizer, sampling, best-val checkpoint) on the shared policy
        of policy.py, i.e. the stage 3.1 Actor's deterministic action, on normalized states
        like cql. Checkpoints use the CQL format ({'actor_state_dict': ...}) so they evaluate
@@ -169,6 +170,12 @@ def train_cql(args, config, train, run_dir, writer):
     cql_trainer.Actor = lambda c: policy.sized_actor(c, args.width, args.depth)
     cql_trainer.Critic = lambda c: policy.sized_critic(c, args.width, args.depth)
     trainer = cql_trainer.CQLTrainer(config=config, device=device)
+    augment = lambda s: s
+    if args.ego_dropout > 0:
+        ego_mean = torch.load(config.state_stats_structured_path, weights_only=True)["mean"]["ego"].to(device)
+        g = torch.Generator(device=device); g.manual_seed(args.seed)
+        drop = StrongBCAugment(ego_mean, args.ego_dropout, generator=g)
+        augment = lambda s: drop(s, torch.zeros(len(s["ego"]), 2, device=device))[0]
     print(f"policy: width {args.width}, depth {args.depth}, actor {policy.n_params(trainer.actor)} / "
           f"critic {policy.n_params(trainer.critic)} params", flush=True)
     os.makedirs(os.path.join(run_dir, "models"), exist_ok=True)
@@ -180,8 +187,8 @@ def train_cql(args, config, train, run_dir, writer):
             nxt = b + 1
             reward = train.get("reward", b, device)
             done = torch.from_numpy((train.timestep[nxt] == 89).astype(np.float32)).to(device)
-            losses = trainer.train_step((norm(train.states(b, device)), train.get("action", b, device), reward,
-                                         norm(train.states(nxt, device)), done))
+            losses = trainer.train_step((norm(augment(train.states(b, device))), train.get("action", b, device), reward,
+                                         norm(augment(train.states(nxt, device))), done))
             if (i + 1) % 50 == 0:
                 writer.add_scalar("Loss/Critic_Loss", losses["critic_loss"], step)
                 writer.add_scalar("Loss/Actor_Loss", losses["actor_loss"], step)
@@ -228,7 +235,7 @@ if __name__ == "__main__":
     p.add_argument("--batch_size", type=int, default=1024)
     p.add_argument("--width", type=int, default=policy.BASE_WIDTH, help="bca/cql policy width")
     p.add_argument("--depth", type=int, default=policy.BASE_DEPTH, help="bca/cql policy depth")
-    p.add_argument("--ego_dropout", type=float, default=0.0, help="sbc: P(drop ego accel/yaw rate)")
+    p.add_argument("--ego_dropout", type=float, default=0.0, help="sbc/cql: P(drop ego accel/yaw rate)")
     p.add_argument("--perturb_prob", type=float, default=0.0, help="sbc: P(perturb ego pose)")
     p.add_argument("--perturb_lat", type=float, default=1.0, help="sbc: max lateral offset (m)")
     p.add_argument("--perturb_yaw", type=float, default=0.1, help="sbc: max heading offset (rad)")
