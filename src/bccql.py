@@ -8,6 +8,10 @@ normalized [-1, 1] action units, as in TD3+BC (bc_q_weight 2.5 there). As in TD3
 scales the Q term only: scaling the entropy term too (first version) weakens the entropy
 gradient as |Q| grows, so the auto-tuned alpha keeps rising and Q diverges (seen in training:
 Q from +7 to -400 with rewards in [0, 1]). bc_q_weight=None gives the upstream actor loss exactly.
+
+bc_mode="fixed" instead keeps the upstream actor loss unnormalized and adds a fixed BC weight:
+    (alpha * log pi(a~|s) - Q(s, a~)).mean() + bc_weight * || tanh(mean(s)) - (a - bias) / scale ||^2
+(TD3+BC's lambda = w / mean|Q| blows up when Q crosses 0, which it does here early in training.)
 """
 import torch
 import torch.nn.functional as F
@@ -16,9 +20,10 @@ from src.stage_3_1_structured_mlp_cql.cql_trainer import CQLTrainer
 
 
 class BCCQLTrainer(CQLTrainer):
-    def __init__(self, config, device, bc_q_weight=2.5):
+    def __init__(self, config, device, bc_q_weight=2.5, bc_mode="td3bc", bc_weight=1.0):
         super().__init__(config=config, device=device)
-        self.bc_q_weight = bc_q_weight
+        assert bc_mode in ("td3bc", "fixed")
+        self.bc_q_weight, self.bc_mode, self.bc_weight = bc_q_weight, bc_mode, bc_weight
 
     def train_step(self, batch: tuple) -> dict:
         state_dict, action, reward, next_state_dict, done = batch
@@ -81,8 +86,11 @@ class BCCQLTrainer(CQLTrainer):
             mean, _ = self.actor(state_dict)
             target = (action - self.actor.action_bias) / self.actor.action_scale
             bc_loss = ((torch.tanh(mean) - target) ** 2).sum(-1).mean()
-            lam = self.bc_q_weight / q_new.abs().mean().detach()
-            actor_loss = (self.alpha * log_probs).mean() - lam * q_new.mean() + bc_loss
+            if self.bc_mode == "td3bc":
+                lam = self.bc_q_weight / q_new.abs().mean().detach()
+                actor_loss = (self.alpha * log_probs).mean() - lam * q_new.mean() + bc_loss
+            else:
+                actor_loss = sac_loss + self.bc_weight * bc_loss
 
         self.actor_optimizer.zero_grad()
         actor_loss.backward()

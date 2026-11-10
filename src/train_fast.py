@@ -219,11 +219,13 @@ def train_cql(args, config, train, run_dir, writer, val=None):
     if args.algo == "bccql":
         from bccql import BCCQLTrainer
         config.cql_alpha = args.cql_alpha
-        trainer = BCCQLTrainer(config=config, device=device, bc_q_weight=args.bc_q_weight)
+        trainer = BCCQLTrainer(config=config, device=device, bc_q_weight=args.bc_q_weight,
+                               bc_mode=args.bc_mode, bc_weight=args.bc_weight)
         loss_fn = WeightedMSELoss(os.path.join(run_dir, "action_weights_stage_2_6.pt")).to(device)
         save = lambda path: torch.save({"actor_state_dict": trainer.actor.state_dict()}, path)
         best = float("inf")
-        print(f"bc+cql: cql_alpha {config.cql_alpha}, bc_q_weight {args.bc_q_weight}, ego_dropout {args.ego_dropout}", flush=True)
+        print(f"bc+cql: cql_alpha {config.cql_alpha}, bc_mode {args.bc_mode}, bc_q_weight {args.bc_q_weight}, "
+              f"bc_weight {args.bc_weight}, ego_dropout {args.ego_dropout}", flush=True)
     else:
         trainer = cql_trainer.CQLTrainer(config=config, device=device)
     augment = lambda s: s
@@ -329,6 +331,8 @@ if __name__ == "__main__":
     p.add_argument("--awr_tau", type=float, default=1.0, help="awr: temperature, in units of std(A)")
     p.add_argument("--awr_max_weight", type=float, default=20.0, help="awr: weight clip (AWR uses 20)")
     p.add_argument("--cql_alpha", type=float, default=10.0, help="bccql: CQL regularizer weight (upstream 10)")
+    p.add_argument("--bc_mode", default="td3bc", choices=["td3bc", "fixed"], help="bccql: actor BC regularizer form")
+    p.add_argument("--bc_weight", type=float, default=1.0, help="bccql --bc_mode fixed: BC weight")
     p.add_argument("--bc_q_weight", type=float, default=2.5, help="bccql: TD3+BC Q weight (lambda = w / mean|Q|)")
     p.add_argument("--derived", default="/w/20262/mnonna/ckpt/derived")
     p.add_argument("--train_data", default=None, help="packed dir (default packed/FORMAT_train)")
