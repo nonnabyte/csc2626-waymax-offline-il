@@ -30,6 +30,8 @@ epoch, which is I/O-bound on NFS):
        --neg_batch mined negatives (same augmentation) and adds --hinge_weight x hinge with
        relative margin --hinge_margin (--hinge_side one: one-sided, negatives.py). Validation and
        checkpoint selection as sbc (BC loss).
+  --steer_weight k (sbc ablation): the training loss multiplies the steering squared error by k
+       (arm 3 control: the hinge mostly tightens steering); validation keeps the upstream loss.
 --width/--depth resize the stage 3.1 Actor/Critic (bca, sbc, cql); 256/2 is upstream.
 
 Usage: python train_fast.py --algo bcs --seed 0 --epochs 500 --lr 1e-4 --run_dir DIR
@@ -155,6 +157,11 @@ def train_bc(args, config, train, val, run_dir, writer):
               f"mean {w_all.mean():.3f}, p5/p50/p95 {np.quantile(w_all.numpy(), [.05, .5, .95]).round(3).tolist()}, "
               f"at max {(w_all >= args.awr_max_weight).float().mean():.2%}", flush=True)
         adv = adv.to(device)
+    if args.steer_weight != 1:
+        assert args.algo == "sbc", "--steer_weight: sbc ablation only"
+        steer_w = torch.tensor([1.0, args.steer_weight], device=device)
+        print(f"steer_weight {args.steer_weight}: training loss scales the steering squared error "
+              f"(validation / checkpointing keep the upstream loss)", flush=True)
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=1e-5)
     loss_fn = WeightedMSELoss(os.path.join(run_dir, "action_weights_stage_2_6.pt")).to(device)
     val_idx = np.arange(val.n)
@@ -170,6 +177,8 @@ def train_bc(args, config, train, val, run_dir, writer):
             if args.algo == "awr":
                 w = awr.awr_weights(adv[torch.from_numpy(b).to(device)], adv_std, args.awr_tau, args.awr_max_weight)
                 loss = (w * awr.per_sample_weighted_mse(loss_fn, predict(states), action)).mean()
+            elif args.steer_weight != 1:
+                loss = awr.per_sample_weighted_mse(loss_fn, predict(states), action, steer_w).mean()
             else:
                 loss = loss_fn(predict(states), action)
             if args.algo == "hn":
@@ -323,6 +332,7 @@ if __name__ == "__main__":
     p.add_argument("--width", type=int, default=policy.BASE_WIDTH, help="bca/cql policy width")
     p.add_argument("--depth", type=int, default=policy.BASE_DEPTH, help="bca/cql policy depth")
     p.add_argument("--ego_dropout", type=float, default=0.0, help="sbc/cql: P(drop ego accel/yaw rate)")
+    p.add_argument("--steer_weight", type=float, default=1.0, help="sbc ablation: training weight of the steering squared error")
     p.add_argument("--perturb_prob", type=float, default=0.0, help="sbc: P(perturb ego pose)")
     p.add_argument("--perturb_lat", type=float, default=1.0, help="sbc: max lateral offset (m)")
     p.add_argument("--perturb_yaw", type=float, default=0.1, help="sbc: max heading offset (rad)")

@@ -39,11 +39,15 @@ class ValueNet(nn.Module):
         return self.head(self.backbone(state_dict)).squeeze(-1)
 
 
-def per_sample_weighted_mse(loss_fn, pred, true):
-    """Per-sample terms of upstream WeightedMSELoss (its forward is their mean)."""
+def per_sample_weighted_mse(loss_fn, pred, true, dim_weights=None):
+    """Per-sample terms of upstream WeightedMSELoss (its forward is their mean). dim_weights
+    (accel, steering) scales each action dimension's squared error (None = upstream)."""
     ai = torch.clamp(torch.bucketize(true[:, 0].contiguous(), loss_fn.accel_bins) - 1, 0, loss_fn.weights.shape[0] - 1)
     si = torch.clamp(torch.bucketize(true[:, 1].contiguous(), loss_fn.steer_bins) - 1, 0, loss_fn.weights.shape[1] - 1)
-    return (loss_fn.weights[ai, si].unsqueeze(1) * (pred - true) ** 2).mean(1)
+    sq = (pred - true) ** 2
+    if dim_weights is not None:
+        sq = sq * dim_weights
+    return (loss_fn.weights[ai, si].unsqueeze(1) * sq).mean(1)
 
 
 def awr_weights(adv, adv_std, tau, max_weight):
