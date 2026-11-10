@@ -14,9 +14,10 @@ import numpy as np
 D = sys.argv[1] if len(sys.argv) > 1 else "/w/20262/mnonna/outputs/eval"
 ARMS = {
     "1 BC (shared actor)": r"step2_bca_w256d4_s0_val",
-    "2 strong BC": r"step3_sbc_c\d_w256d4_s0_val",  # the 6-config sweep; drop* runs are ablations
-    "3 hard negatives": r"step3_hn_.*_s0_val",
-    "4 strong BC + CQL": r"step3_bccql3_.*_s0_val",  # bccql (v1) and bccql2 (TD3+BC lambda) diverged; bccql3 = bc_mode fixed
+    # the 6-config sweep, with c6 (7.9%) replaced by ego dropout 1.0; the other drop* runs are ablations
+    "2 strong BC": r"step3_sbc_(c[1-5]|drop10)_w256d4_s0_val",
+    "3 hard negatives": r"step3_hn1p10_.*_s0_val",  # one-sided hinge on the p=1.0 base (step3_hn_*: two-sided; step3_hn1_*: p=0.5)
+    "4 strong BC + CQL": r"step3_bccql3p10_.*_s0_val",  # bc_mode fixed on the p=1.0 base (bccql v1/bccql2 diverged; step3_bccql3_*: p=0.5)
     "5 AWR": r"step3_awr_.*_s0_val",
 }
 
