@@ -1,0 +1,83 @@
+"""Checks for negatives.py.
+
+1. families(DELTAS): steering -, steering +, acceleration +, each by increasing magnitude.
+2. load_negatives on a mined directory, re-derived independently from the raw shard arrays:
+   every negative comes from a usable state (control clean, drift < max), its action is the
+   expert action plus a failing offset (after clipping), and no smaller offset of the same
+   family failed; every usable state with a failing family yields exactly one negative.
+3. hinge_loss: zero at the expert action for m <= 1, exactly m at the negative, only the
+   perturbed dimension gets a gradient, and a gradient step moves away from the negative.
+
+Usage: python test_negatives.py MINED_DIR
+"""
+import glob, json, os, sys
+
+import numpy as np
+import torch
+
+import mine_negatives as M
+import negatives as N
+
+MINED = sys.argv[1]
+
+
+def test_families():
+    fam = N.families(M.DELTAS)
+    got = [[tuple(M.DELTAS[i]) for i in f] for f in fam]
+    want = [[(1.0, 0.0), (2.0, 0.0), (4.0, 0.0)],
+            [(0.0, -0.01), (0.0, -0.02), (0.0, -0.04), (0.0, -0.08)],
+            [(0.0, 0.01), (0.0, 0.02), (0.0, 0.04), (0.0, 0.08)]]
+    assert [[tuple(np.round(x, 6)) for x in f] for f in got] == want, got
+    print("families: OK")
+
+
+def test_load():
+    packed = M.Packed()
+    idx, acts, dims, fam = N.load_negatives(MINED, packed.action, max_control_dev=1.0)
+    raw = [np.load(f) for f in sorted(glob.glob(os.path.join(MINED, "shard_*.npz")))]
+    cat = lambda k: np.concatenate([r[k] for r in raw])
+    s_idx, fail, dev = cat("sample_idx"), cat("collided") | cat("offroad"), cat("control_dev")
+    row = {s: i for i, s in enumerate(s_idx)}
+    fams = N.families(M.DELTAS)
+    seen = set()
+    for s, a, f, k in zip(idx, acts, fam, dims):
+        r = row[s]
+        assert not fail[r, 0] and dev[r] < 1.0
+        a_star = np.asarray(packed.action[s])
+        cands = M.candidate_actions(a_star[None])[:, 0]
+        hits = [c for c in fams[f] if np.allclose(cands[c], a)]
+        assert hits and fail[r, hits[0]], (s, a)
+        assert M.DELTAS[hits[0]][k] != 0 and M.DELTAS[hits[0]][1 - k] == 0
+        assert not any(fail[r, c] for c in fams[f][: fams[f].index(hits[0])]), "a smaller offset also failed"
+        seen.add((s, f))
+    expected = {(s_idx[r], f) for r in range(len(s_idx)) if not fail[r, 0] and dev[r] < 1.0
+                for f, ids in enumerate(fams) if fail[r, ids].any()}
+    assert seen == expected and len(seen) == len(idx)
+    print(f"load_negatives: OK ({len(idx)} negatives re-derived from the raw shards)")
+
+
+def test_hinge():
+    torch.manual_seed(0)
+    a_star = torch.randn(64, 2) * torch.tensor([2.0, 0.05])
+    dims = torch.randint(0, 2, (64,))
+    i = torch.arange(64)
+    delta = torch.zeros(64, 2)
+    delta[i, dims] = torch.where(dims == 0, 1.0, 0.01) * torch.sign(torch.randn(64))
+    a_neg = a_star + delta
+    for m in (0.5, 1.0):
+        assert N.hinge_loss(a_star, a_neg, a_star, dims, m).item() < 1e-5
+    assert abs(N.hinge_loss(a_neg, a_neg, a_star, dims, 1.5).item() - 1.5) < 1e-5
+    pred = (a_star + 0.3 * delta).requires_grad_()  # 30% of the way toward the negative
+    loss = N.hinge_loss(pred, a_neg, a_star, dims, 1.0)
+    assert abs(loss.item() - 0.3) < 1e-4
+    loss.backward()
+    assert (pred.grad[i, 1 - dims] == 0).all()
+    moved = pred.detach() - 1e-4 * pred.grad
+    assert ((moved - a_neg)[i, dims].abs() > (pred.detach() - a_neg)[i, dims].abs()).all()
+    print("hinge: OK")
+
+
+if __name__ == "__main__":
+    test_families()
+    test_hinge()
+    test_load()

@@ -19,6 +19,9 @@ epoch, which is I/O-bound on NFS):
        with --model_type cql.
   sbc  bca plus the strong-BC training augmentations of augment.py (--ego_dropout,
        --perturb_prob, --perturb_lat, --perturb_yaw); validation is unaugmented.
+  hn   sbc plus the arm 3 hard-negative hinge (negatives.py): each step also draws
+       --neg_batch mined negatives (same augmentation) and adds --hinge_weight x hinge with
+       relative margin --hinge_margin. Validation and checkpoint selection as sbc (BC loss).
 --width/--depth resize the stage 3.1 Actor/Critic (bca, sbc, cql); 256/2 is upstream.
 
 Usage: python train_fast.py --algo bcs --seed 0 --epochs 500 --lr 1e-4 --run_dir DIR
@@ -34,9 +37,10 @@ sys.path.insert(0, os.path.join(SRC, "..", "third_party", "WaymoOfflineRL"))
 from src.shared.utils import TrainingConfig, WeightedMSELoss
 import policy
 from augment import StrongBCAugment
+import negatives
 
 PACKED = os.path.expanduser("~/WaymoOfflineAgent/data/packed")
-FORMAT = {"bcs": "cql", "bca": "cql", "sbc": "cql", "cql": "cql", "bct": "bcs"}  # which packed format each algo trains on
+FORMAT = {"bcs": "cql", "bca": "cql", "sbc": "cql", "hn": "cql", "cql": "cql", "bct": "bcs"}  # which packed format each algo trains on
 
 
 def state_normalizer(config, device):
@@ -100,13 +104,13 @@ def batches(idx, batch_size):
 def train_bc(args, config, train, val, run_dir, writer):
     device, rng = config.device, np.random.default_rng(args.seed)
     augment = lambda s, a: (s, a)
-    if args.algo in ("bca", "sbc"):
+    if args.algo in ("bca", "sbc", "hn"):
         model = policy.sized_actor(config, args.width, args.depth).to(device)
         norm = state_normalizer(config, device)
         predict = lambda s: policy.deterministic_action(model, norm(s))
         save = lambda path: torch.save({"actor_state_dict": model.state_dict()}, path)
         print(f"policy: width {args.width}, depth {args.depth}, {policy.n_params(model)} params", flush=True)
-        if args.algo == "sbc":
+        if args.algo in ("sbc", "hn"):
             ego_mean = torch.load(config.state_stats_structured_path, weights_only=True)["mean"]["ego"].to(device)
             g = torch.Generator(device=device); g.manual_seed(args.seed)
             augment = StrongBCAugment(ego_mean, args.ego_dropout, args.perturb_prob, args.perturb_lat,
@@ -121,6 +125,16 @@ def train_bc(args, config, train, val, run_dir, writer):
         model = Model(config).to(device)
         predict = model
         save = lambda path: torch.save(model.state_dict(), path)
+    if args.algo == "hn":
+        assert args.perturb_prob == 0, "hn builds on the ego-dropout strong BC only"
+        neg_idx, neg_action, neg_dim, _ = negatives.load_negatives(args.negatives, train.fields["action"].numpy(),
+                                                                   args.max_control_dev)
+        neg_action, neg_dim = torch.from_numpy(neg_action).to(device), torch.from_numpy(neg_dim).to(device)
+        # own random streams, so the BC part samples exactly as sbc does
+        neg_rng = np.random.default_rng([args.seed, 1])
+        g_neg = torch.Generator(device=device); g_neg.manual_seed(args.seed + 1)
+        neg_augment = StrongBCAugment(augment.ego_mean, args.ego_dropout, generator=g_neg)
+        print(f"hard negatives: margin {args.hinge_margin}, weight {args.hinge_weight}, batch {args.neg_batch}", flush=True)
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=1e-5)
     loss_fn = WeightedMSELoss(os.path.join(run_dir, "action_weights_stage_2_6.pt")).to(device)
     val_idx = np.arange(val.n)
@@ -129,11 +143,18 @@ def train_bc(args, config, train, val, run_dir, writer):
         t0 = time.time()
         idx = train.all_by_scenario(rng) if args.algo == "bct" else train.k_per_scenario(rng)
         model.train()
-        total, nb = 0.0, 0
+        total, nb, htotal = 0.0, 0, 0.0
         for b in batches(idx, config.batch_size):
             optimizer.zero_grad()
             states, action = augment(train.states(b, device), train.get("action", b, device))
             loss = loss_fn(predict(states), action)
+            if args.algo == "hn":
+                nb_ = neg_rng.integers(len(neg_idx), size=args.neg_batch)
+                n_states, n_star = neg_augment(train.states(neg_idx[nb_], device), train.get("action", neg_idx[nb_], device))
+                nt = torch.from_numpy(nb_).to(device)
+                hinge = negatives.hinge_loss(predict(n_states), neg_action[nt], n_star, neg_dim[nt], args.hinge_margin)
+                loss = loss + args.hinge_weight * hinge
+                htotal += hinge.item()
             loss.backward()
             optimizer.step()
             total += loss.item(); nb += 1
@@ -148,12 +169,16 @@ def train_bc(args, config, train, val, run_dir, writer):
         preds = torch.cat(preds).numpy()
         writer.add_scalar("Loss/Train", tr, epoch)
         writer.add_scalar("Loss/Validation", va, epoch)
+        if args.algo == "hn":
+            writer.add_scalar("Loss/Hinge", htotal / nb, epoch)
         writer.add_scalar("Action/Pred_Accel_Mean", preds[:, 0].mean(), epoch)
         writer.add_scalar("Action/Pred_Accel_Std", preds[:, 0].std(), epoch)
         writer.add_scalar("Action/Pred_Steer_Mean", preds[:, 1].mean(), epoch)
         writer.add_scalar("Action/Pred_Steer_Std", preds[:, 1].std(), epoch)
         writer.add_scalar("Performance/Epoch_Time_seconds", time.time() - t0, epoch)
         msg = f"Epoch {epoch + 1}/{config.num_epochs} -> Train Loss: {tr:.6f}, Val Loss: {va:.6f} ({time.time() - t0:.0f}s)"
+        if args.algo == "hn":
+            msg = msg.replace(", Val", f", Hinge: {htotal / nb:.5f}, Val")
         if va < best:
             best = va
             save(os.path.join(run_dir, "model.pth"))
@@ -227,7 +252,7 @@ def main(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--algo", required=True, choices=["bcs", "bca", "sbc", "bct", "cql"])
+    p.add_argument("--algo", required=True, choices=["bcs", "bca", "sbc", "hn", "bct", "cql"])
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--run_dir", required=True)
     p.add_argument("--epochs", type=int, required=True)
@@ -239,6 +264,11 @@ if __name__ == "__main__":
     p.add_argument("--perturb_prob", type=float, default=0.0, help="sbc: P(perturb ego pose)")
     p.add_argument("--perturb_lat", type=float, default=1.0, help="sbc: max lateral offset (m)")
     p.add_argument("--perturb_yaw", type=float, default=0.1, help="sbc: max heading offset (rad)")
+    p.add_argument("--negatives", default="/w/20262/mnonna/outputs/negatives", help="hn: mined shards dir")
+    p.add_argument("--hinge_margin", type=float, default=1.0, help="hn: relative margin m")
+    p.add_argument("--hinge_weight", type=float, default=0.1, help="hn: weight beta of the hinge")
+    p.add_argument("--neg_batch", type=int, default=256, help="hn: negatives per step")
+    p.add_argument("--max_control_dev", type=float, default=1.0, help="hn: max control-branch drift (m)")
     p.add_argument("--derived", default="/w/20262/mnonna/ckpt/derived")
     p.add_argument("--train_data", default=None, help="packed dir (default packed/FORMAT_train)")
     p.add_argument("--val_data", default=None, help="packed dir (default packed/FORMAT_val)")
