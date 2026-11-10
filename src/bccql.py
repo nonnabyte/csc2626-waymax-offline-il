@@ -1,12 +1,13 @@
 """Arm 4: strong BC + CQL. Upstream stage 3.1 CQLTrainer with a TD3+BC actor loss.
 
 Critic, CQL regularizer, entropy tuning and target update are upstream train_step verbatim.
-Only the actor loss changes (Fujimoto & Gu 2021, TD3+BC, with the upstream SAC term in place
-of -Q):
-    lambda * (alpha * log pi(a~|s) - Q(s, a~)).mean() + || tanh(mean(s)) - (a - bias) / scale ||^2
+Only the actor loss changes (Fujimoto & Gu 2021, TD3+BC, on the upstream SAC actor):
+    (alpha * log pi(a~|s)).mean() - lambda * Q(s, a~).mean() + || tanh(mean(s)) - (a - bias) / scale ||^2
 with lambda = bc_q_weight / mean|Q(s, a~)| (detached) and the BC term in the actor's
-normalized [-1, 1] action units, as in TD3+BC (bc_q_weight 2.5 there). bc_q_weight=None gives
-the upstream actor loss exactly.
+normalized [-1, 1] action units, as in TD3+BC (bc_q_weight 2.5 there). As in TD3+BC, lambda
+scales the Q term only: scaling the entropy term too (first version) weakens the entropy
+gradient as |Q| grows, so the auto-tuned alpha keeps rising and Q diverges (seen in training:
+Q from +7 to -400 with rewards in [0, 1]). bc_q_weight=None gives the upstream actor loss exactly.
 """
 import torch
 import torch.nn.functional as F
@@ -81,7 +82,7 @@ class BCCQLTrainer(CQLTrainer):
             target = (action - self.actor.action_bias) / self.actor.action_scale
             bc_loss = ((torch.tanh(mean) - target) ** 2).sum(-1).mean()
             lam = self.bc_q_weight / q_new.abs().mean().detach()
-            actor_loss = lam * sac_loss + bc_loss
+            actor_loss = (self.alpha * log_probs).mean() - lam * q_new.mean() + bc_loss
 
         self.actor_optimizer.zero_grad()
         actor_loss.backward()
