@@ -13,6 +13,9 @@ epoch, which is I/O-bound on NFS):
        = compute_reward(state) precomputed at packing (stage 3.1 StochasticEpochRLDataset).
        Checkpoint every epoch -> models/cql_epoch_{N}.pth. --ego_dropout applies the sbc ego
        dropout to states and next states (independently).
+  awr  arm 5: sbc (ego dropout) with per-sample AWR weights min(exp(A / (tau std A)), max)
+       on the BC loss (awr.py; advantages from train_value.py, --advantages, --awr_tau,
+       --awr_max_weight). Validation and checkpoints as sbc (unweighted BC loss).
   bccql arm 4: cql with the TD3+BC actor loss of bccql.py (--bc_q_weight, CQL --cql_alpha),
        on ego-dropout states. Validation and checkpoints as bca/sbc: val BC loss of the
        deterministic action each epoch, best -> model.pth, last -> model_last.pth (plus
@@ -42,9 +45,10 @@ from src.shared.utils import TrainingConfig, WeightedMSELoss
 import policy
 from augment import StrongBCAugment
 import negatives
+import awr
 
 PACKED = os.path.expanduser("~/WaymoOfflineAgent/data/packed")
-FORMAT = {"bcs": "cql", "bca": "cql", "sbc": "cql", "hn": "cql", "bccql": "cql", "cql": "cql", "bct": "bcs"}  # which packed format each algo trains on
+FORMAT = {"bcs": "cql", "bca": "cql", "sbc": "cql", "hn": "cql", "bccql": "cql", "awr": "cql", "cql": "cql", "bct": "bcs"}  # which packed format each algo trains on
 
 
 def state_normalizer(config, device):
@@ -108,13 +112,13 @@ def batches(idx, batch_size):
 def train_bc(args, config, train, val, run_dir, writer):
     device, rng = config.device, np.random.default_rng(args.seed)
     augment = lambda s, a: (s, a)
-    if args.algo in ("bca", "sbc", "hn"):
+    if args.algo in ("bca", "sbc", "hn", "awr"):
         model = policy.sized_actor(config, args.width, args.depth).to(device)
         norm = state_normalizer(config, device)
         predict = lambda s: policy.deterministic_action(model, norm(s))
         save = lambda path: torch.save({"actor_state_dict": model.state_dict()}, path)
         print(f"policy: width {args.width}, depth {args.depth}, {policy.n_params(model)} params", flush=True)
-        if args.algo in ("sbc", "hn"):
+        if args.algo in ("sbc", "hn", "awr"):
             ego_mean = torch.load(config.state_stats_structured_path, weights_only=True)["mean"]["ego"].to(device)
             g = torch.Generator(device=device); g.manual_seed(args.seed)
             augment = StrongBCAugment(ego_mean, args.ego_dropout, args.perturb_prob, args.perturb_lat,
@@ -139,6 +143,16 @@ def train_bc(args, config, train, val, run_dir, writer):
         g_neg = torch.Generator(device=device); g_neg.manual_seed(args.seed + 1)
         neg_augment = StrongBCAugment(augment.ego_mean, args.ego_dropout, generator=g_neg)
         print(f"hard negatives: margin {args.hinge_margin}, weight {args.hinge_weight}, batch {args.neg_batch}", flush=True)
+    if args.algo == "awr":
+        assert args.perturb_prob == 0, "awr builds on the ego-dropout strong BC only"
+        adv = torch.from_numpy(np.load(os.path.join(args.advantages, "advantages.npy")))
+        assert len(adv) == train.n
+        adv_std = float(adv.std())
+        w_all = awr.awr_weights(adv, adv_std, args.awr_tau, args.awr_max_weight)
+        print(f"awr: tau {args.awr_tau}, max weight {args.awr_max_weight}, adv std {adv_std:.3f}; weights "
+              f"mean {w_all.mean():.3f}, p5/p50/p95 {np.quantile(w_all.numpy(), [.05, .5, .95]).round(3).tolist()}, "
+              f"at max {(w_all >= args.awr_max_weight).float().mean():.2%}", flush=True)
+        adv = adv.to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=1e-5)
     loss_fn = WeightedMSELoss(os.path.join(run_dir, "action_weights_stage_2_6.pt")).to(device)
     val_idx = np.arange(val.n)
@@ -151,7 +165,11 @@ def train_bc(args, config, train, val, run_dir, writer):
         for b in batches(idx, config.batch_size):
             optimizer.zero_grad()
             states, action = augment(train.states(b, device), train.get("action", b, device))
-            loss = loss_fn(predict(states), action)
+            if args.algo == "awr":
+                w = awr.awr_weights(adv[torch.from_numpy(b).to(device)], adv_std, args.awr_tau, args.awr_max_weight)
+                loss = (w * awr.per_sample_weighted_mse(loss_fn, predict(states), action)).mean()
+            else:
+                loss = loss_fn(predict(states), action)
             if args.algo == "hn":
                 nb_ = neg_rng.integers(len(neg_idx), size=args.neg_batch)
                 n_states, n_star = neg_augment(train.states(neg_idx[nb_], device), train.get("action", neg_idx[nb_], device))
@@ -290,7 +308,7 @@ def main(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--algo", required=True, choices=["bcs", "bca", "sbc", "hn", "bct", "cql", "bccql"])
+    p.add_argument("--algo", required=True, choices=["bcs", "bca", "sbc", "hn", "awr", "bct", "cql", "bccql"])
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--run_dir", required=True)
     p.add_argument("--epochs", type=int, required=True)
@@ -307,6 +325,9 @@ if __name__ == "__main__":
     p.add_argument("--hinge_weight", type=float, default=0.1, help="hn: weight beta of the hinge")
     p.add_argument("--neg_batch", type=int, default=256, help="hn: negatives per step")
     p.add_argument("--max_control_dev", type=float, default=1.0, help="hn: max control-branch drift (m)")
+    p.add_argument("--advantages", default="/w/20262/mnonna/ckpt/derived/value_w256d4", help="awr: train_value.py output dir")
+    p.add_argument("--awr_tau", type=float, default=1.0, help="awr: temperature, in units of std(A)")
+    p.add_argument("--awr_max_weight", type=float, default=20.0, help="awr: weight clip (AWR uses 20)")
     p.add_argument("--cql_alpha", type=float, default=10.0, help="bccql: CQL regularizer weight (upstream 10)")
     p.add_argument("--bc_q_weight", type=float, default=2.5, help="bccql: TD3+BC Q weight (lambda = w / mean|Q|)")
     p.add_argument("--derived", default="/w/20262/mnonna/ckpt/derived")
