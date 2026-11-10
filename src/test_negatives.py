@@ -4,7 +4,8 @@
 2. load_negatives on a mined directory, re-derived independently from the raw shard arrays:
    every negative comes from a usable state (control clean, drift < max), its action is the
    expert action plus a failing offset (after clipping), and no smaller offset of the same
-   family failed; every usable state with a failing family yields exactly one negative.
+   family failed; every usable state with a failing family yields exactly one negative, unless the
+   offset is clipped away at t.
 3. hinge_loss: zero at the expert action for m <= 1, exactly m at the negative, only the
    perturbed dimension gets a gradient, and a gradient step moves away from the negative.
 
@@ -50,8 +51,13 @@ def test_load():
         assert M.DELTAS[hits[0]][k] != 0 and M.DELTAS[hits[0]][1 - k] == 0
         assert not any(fail[r, c] for c in fams[f][: fams[f].index(hits[0])]), "a smaller offset also failed"
         seen.add((s, f))
+    def first_differs(r, ids):
+        c = ids[int(np.argmax(fail[r, ids]))]
+        k = int(M.DELTAS[c][1] != 0)
+        a_star = np.asarray(packed.action[s_idx[r]])
+        return abs(M.candidate_actions(a_star[None])[c, 0, k] - a_star[k]) > 1e-6
     expected = {(s_idx[r], f) for r in range(len(s_idx)) if not fail[r, 0] and dev[r] < 1.0
-                for f, ids in enumerate(fams) if fail[r, ids].any()}
+                for f, ids in enumerate(fams) if fail[r, ids].any() and first_differs(r, ids)}
     assert seen == expected and len(seen) == len(idx)
     print(f"load_negatives: OK ({len(idx)} negatives re-derived from the raw shards)")
 

@@ -4,7 +4,7 @@ Usable states: the control branch (delta = 0) neither collides nor goes off-road
 within max_control_dev m of the logged SDC position. For each usable state and each offset
 family (steering -, steering +, acceleration +), the hard negative is the smallest offset of
 the family that fails; its action is a*_t + delta, clipped to the label limits, exactly the
-first action of that mined branch.
+first action of that mined branch (dropped if clipping makes it equal a*_t).
 
 Hinge (per negative), along the perturbed action dimension k only and relative to the offset
 delta_k = a_neg_k - a*_k:  max(0, m - |pi(s)_k - a_neg_k| / |delta_k|).
@@ -54,10 +54,12 @@ def load_negatives(path, packed_actions, max_control_dev=1.0):
     rows, acts, fam_ids = np.concatenate(rows), np.concatenate(acts).astype(np.float32), np.concatenate(fam_ids)
     fam_dim = np.array([int(deltas[f[0]][1] != 0) for f in families(deltas)])
     dims = fam_dim[fam_ids]
+    # an offset can be clipped away at step t when a*_t is at a label limit (the branch still
+    # differs later); such a negative's action equals the expert's and carries no signal
     effective = np.abs(acts[np.arange(len(acts)), dims] - np.asarray(packed_actions[rows])[np.arange(len(acts)), dims]) > 1e-6
-    assert effective.all(), f"{(~effective).sum()} negatives equal the expert action after clipping"
+    rows, acts, dims, fam_ids = rows[effective], acts[effective], dims[effective], fam_ids[effective]
     print(f"negatives: {len(shards)} shards, {len(sample_idx)} states, {usable.sum()} usable "
-          f"({usable.mean():.0%}), {len(rows)} hard negatives "
+          f"({usable.mean():.0%}), {len(rows)} hard negatives ({(~effective).sum()} dropped: offset clipped away at t) "
           f"(per family {np.bincount(fam_ids, minlength=len(families(deltas))).tolist()})", flush=True)
     return rows, acts, dims, fam_ids
 
