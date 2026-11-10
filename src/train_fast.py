@@ -28,7 +28,8 @@ epoch, which is I/O-bound on NFS):
        --perturb_prob, --perturb_lat, --perturb_yaw); validation is unaugmented.
   hn   sbc plus the arm 3 hard-negative hinge (negatives.py): each step also draws
        --neg_batch mined negatives (same augmentation) and adds --hinge_weight x hinge with
-       relative margin --hinge_margin. Validation and checkpoint selection as sbc (BC loss).
+       relative margin --hinge_margin (--hinge_side one: one-sided, negatives.py). Validation and
+       checkpoint selection as sbc (BC loss).
 --width/--depth resize the stage 3.1 Actor/Critic (bca, sbc, cql); 256/2 is upstream.
 
 Usage: python train_fast.py --algo bcs --seed 0 --epochs 500 --lr 1e-4 --run_dir DIR
@@ -142,7 +143,8 @@ def train_bc(args, config, train, val, run_dir, writer):
         neg_rng = np.random.default_rng([args.seed, 1])
         g_neg = torch.Generator(device=device); g_neg.manual_seed(args.seed + 1)
         neg_augment = StrongBCAugment(augment.ego_mean, args.ego_dropout, generator=g_neg)
-        print(f"hard negatives: margin {args.hinge_margin}, weight {args.hinge_weight}, batch {args.neg_batch}", flush=True)
+        print(f"hard negatives: margin {args.hinge_margin}, weight {args.hinge_weight}, batch {args.neg_batch}, "
+              f"{args.hinge_side}-sided hinge", flush=True)
     if args.algo == "awr":
         assert args.perturb_prob == 0, "awr builds on the ego-dropout strong BC only"
         adv = torch.from_numpy(np.load(os.path.join(args.advantages, "advantages.npy")))
@@ -174,7 +176,8 @@ def train_bc(args, config, train, val, run_dir, writer):
                 nb_ = neg_rng.integers(len(neg_idx), size=args.neg_batch)
                 n_states, n_star = neg_augment(train.states(neg_idx[nb_], device), train.get("action", neg_idx[nb_], device))
                 nt = torch.from_numpy(nb_).to(device)
-                hinge = negatives.hinge_loss(predict(n_states), neg_action[nt], n_star, neg_dim[nt], args.hinge_margin)
+                hinge = negatives.hinge_loss(predict(n_states), neg_action[nt], n_star, neg_dim[nt], args.hinge_margin,
+                                             one_sided=args.hinge_side == "one")
                 loss = loss + args.hinge_weight * hinge
                 htotal += hinge.item()
             loss.backward()
@@ -271,7 +274,8 @@ def train_cql(args, config, train, run_dir, writer, val=None):
             writer.add_scalar("Loss/Validation", va, epoch)
             writer.add_scalar("Loss/BC", losses["bc_loss"], step)
             writer.add_scalar("Q/Mean", losses["q_mean"], step)
-            msg += f", bc {losses['bc_loss']:.4f}, q {losses['q_mean']:.2f}, Val Loss: {va:.6f}"
+            msg += (f", bc {losses['bc_loss']:.4f}, q {losses['q_mean']:.2f}, |grad| rl {losses['grad_rl']:.3g} "
+                    f"bc {losses['grad_bc']:.3g}, Val Loss: {va:.6f}")
             if va < best:
                 best = va
                 save(os.path.join(run_dir, "model.pth"))
@@ -325,6 +329,7 @@ if __name__ == "__main__":
     p.add_argument("--negatives", default="/w/20262/mnonna/outputs/negatives", help="hn: mined shards dir")
     p.add_argument("--hinge_margin", type=float, default=1.0, help="hn: relative margin m")
     p.add_argument("--hinge_weight", type=float, default=0.1, help="hn: weight beta of the hinge")
+    p.add_argument("--hinge_side", default="two", choices=["two", "one"], help="hn: two-sided (first sweep) or one-sided hinge")
     p.add_argument("--neg_batch", type=int, default=256, help="hn: negatives per step")
     p.add_argument("--max_control_dev", type=float, default=1.0, help="hn: max control-branch drift (m)")
     p.add_argument("--advantages", default="/w/20262/mnonna/ckpt/derived/value_w256d4", help="awr: train_value.py output dir")

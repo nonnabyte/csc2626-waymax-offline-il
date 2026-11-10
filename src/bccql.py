@@ -91,6 +91,14 @@ class BCCQLTrainer(CQLTrainer):
                 actor_loss = (self.alpha * log_probs).mean() - lam * q_new.mean() + bc_loss
             else:
                 actor_loss = sac_loss + self.bc_weight * bc_loss
+        self.n_steps = getattr(self, "n_steps", 0) + 1
+        if self.bc_q_weight is not None and self.n_steps % 200 == 0:
+            # diagnostic only (no RNG, no update): actor-gradient norm of each loss term
+            params = [p for p in self.actor.parameters() if p.requires_grad]
+            norm = lambda t: torch.sqrt(sum((g ** 2).sum() for g in torch.autograd.grad(
+                t, params, retain_graph=True, allow_unused=True) if g is not None)).item()
+            bc_term = bc_loss if self.bc_mode == "td3bc" else self.bc_weight * bc_loss
+            self.grad_norms = (norm(actor_loss - bc_term), norm(bc_term))
 
         self.actor_optimizer.zero_grad()
         actor_loss.backward()
@@ -115,4 +123,6 @@ class BCCQLTrainer(CQLTrainer):
             'critic_loss': critic_loss.item(), 'actor_loss': actor_loss.item(),
             'alpha_loss': alpha_loss.item(), 'alpha': self.alpha,
             'cql_loss_q1': cql_loss_q1.item(), 'bc_loss': bc_loss.item(), 'q_mean': q_new.mean().item(),
+            'grad_rl': getattr(self, "grad_norms", (float("nan"),) * 2)[0],
+            'grad_bc': getattr(self, "grad_norms", (float("nan"),) * 2)[1],
         }

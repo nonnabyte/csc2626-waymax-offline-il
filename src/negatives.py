@@ -2,14 +2,18 @@
 
 Usable states: the control branch (delta = 0) neither collides nor goes off-road and stays
 within max_control_dev m of the logged SDC position. For each usable state and each offset
-family (steering -, steering +, acceleration +), the hard negative is the smallest offset of
+family (acceleration +, steering -, steering +), the hard negative is the smallest offset of
 the family that fails; its action is a*_t + delta, clipped to the label limits, exactly the
 first action of that mined branch (dropped if clipping makes it equal a*_t).
 
 Hinge (per negative), along the perturbed action dimension k only and relative to the offset
 delta_k = a_neg_k - a*_k:  max(0, m - |pi(s)_k - a_neg_k| / |delta_k|).
 It is 0 at the expert action for m <= 1, m at the failing action, and in [0, m] for every
-negative whatever its family or offset size. (A distance over both dimensions would let the
+negative whatever its family or offset size. It is symmetric about a_neg_k, so a prediction
+beyond a_neg_k (seen from a*_k) within m |delta_k| is pushed further from the expert.
+one_sided: max(0, m - (a_neg_k - pi(s)_k) sign(delta_k) / |delta_k|), i.e. pi(s)_k must lie at
+least m |delta_k| on the expert's side of a_neg_k; the gradient always points toward a*_k, and
+for m <= 1 it is 0 at and beyond the expert action. (A distance over both dimensions would let the
 policy's ordinary error in the other dimension hide the small steering negatives.)
 """
 import glob, os
@@ -64,7 +68,10 @@ def load_negatives(path, packed_actions, max_control_dev=1.0):
     return rows, acts, dims, fam_ids
 
 
-def hinge_loss(pred, a_neg, a_star, dims, margin):
+def hinge_loss(pred, a_neg, a_star, dims, margin, one_sided=False):
     i = torch.arange(len(dims), device=pred.device)
-    delta = (a_neg[i, dims] - a_star[i, dims]).abs()
-    return torch.relu(margin - (pred[i, dims] - a_neg[i, dims]).abs() / delta).mean()
+    delta = a_neg[i, dims] - a_star[i, dims]
+    if one_sided:
+        # distance from a_neg measured toward the expert: past a_neg (away from a*) it is negative
+        return torch.relu(margin - (a_neg[i, dims] - pred[i, dims]) * torch.sign(delta) / delta.abs()).mean()
+    return torch.relu(margin - (pred[i, dims] - a_neg[i, dims]).abs() / delta.abs()).mean()

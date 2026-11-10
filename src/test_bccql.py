@@ -5,7 +5,11 @@
 2. The BC term: 0 when the actor's tanh(mean) equals the normalized expert action, and equal
    to the hand-computed value otherwise; lambda uses mean |Q|.
 3. With bc_q_weight set, many steps on one fixed batch pull the deterministic action toward
-   the expert action (the BC term is wired into the actor update).
+   the expert action (the BC term is wired into the actor update), in both bc_modes.
+4. bc_mode fixed with bc_weight 0 reproduces upstream train_step exactly (the actor loss is the
+   upstream one plus bc_weight x BC, and the extra deterministic forward uses no RNG).
+5. The gradient-norm diagnostic (every 200 steps) changes nothing: diagnostic on every step vs
+   never -> identical parameters.
 
 Usage: python test_bccql.py
 """
@@ -71,8 +75,43 @@ def test_bc_term():
     print(f"BC term: OK (hand-computed {manual.item():.4f}, 0 at the actor's own action)")
 
 
+def test_fixed_zero_weight():
+    torch.manual_seed(0); up = CQLTrainer(config(), "cpu")
+    torch.manual_seed(0); ours = BCCQLTrainer(config(), "cpu", bc_mode="fixed", bc_weight=0.0)
+    g = torch.Generator().manual_seed(1)
+    for step in range(5):
+        b = batch(64, g)
+        torch.manual_seed(100 + step); lu = up.train_step(b)
+        torch.manual_seed(100 + step); lo = ours.train_step(b)
+        for k in lu:
+            assert float(lu[k]) == float(lo[k]), (step, k, lu[k], lo[k])
+    assert all(torch.equal(a, b) for a, b in zip(params(up), params(ours)))
+    print("bc_mode fixed, bc_weight 0 == upstream train_step: OK (5 steps, all parameters identical)")
+
+
+def test_diagnostic_noop():
+    runs = []
+    for every in (True, False):
+        torch.manual_seed(0); t = BCCQLTrainer(config(), "cpu", bc_mode="fixed", bc_weight=10.0)
+        g = torch.Generator().manual_seed(5)
+        for step in range(5):
+            t.n_steps = 199 if every else 0  # 199 -> step 200 runs the diagnostic
+            torch.manual_seed(200 + step); out = t.train_step(batch(64, g))
+        runs.append(params(t))
+        if every:
+            assert out["grad_rl"] > 0 and out["grad_bc"] > 0, out
+            diag = out
+    assert all(torch.equal(a, b) for a, b in zip(*runs))
+    print(f"gradient diagnostic: OK (no effect on parameters; grad_rl {diag['grad_rl']:.3g}, grad_bc {diag['grad_bc']:.3g})")
+
+
 def test_bc_pull():
-    torch.manual_seed(0); c = config(); c.learning_rate = 1e-3; t = BCCQLTrainer(c, "cpu", bc_q_weight=2.5)
+    for kw in (dict(bc_q_weight=2.5), dict(bc_mode="fixed", bc_weight=10.0)):
+        _bc_pull(kw)
+
+
+def _bc_pull(kw):
+    torch.manual_seed(0); c = config(); c.learning_rate = 1e-3; t = BCCQLTrainer(c, "cpu", **kw)
     g = torch.Generator().manual_seed(4)
     b = batch(128, g)
     err = lambda: ((policy.deterministic_action(t.actor, b[0]) - b[1]) / t.actor.action_scale).pow(2).sum(-1).mean().item()
@@ -81,10 +120,12 @@ def test_bc_pull():
         torch.manual_seed(i); t.train_step(b)
     e1 = err()
     assert e1 < 0.5 * e0, (e0, e1)
-    print(f"BC pull: OK (normalized action error {e0:.3f} -> {e1:.3f} in 300 steps)")
+    print(f"BC pull {kw}: OK (normalized action error {e0:.3f} -> {e1:.3f} in 300 steps)")
 
 
 if __name__ == "__main__":
     test_upstream_equivalence()
     test_bc_term()
     test_bc_pull()
+    test_fixed_zero_weight()
+    test_diagnostic_noop()

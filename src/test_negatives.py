@@ -1,6 +1,6 @@
 """Checks for negatives.py.
 
-1. families(DELTAS): steering -, steering +, acceleration +, each by increasing magnitude.
+1. families(DELTAS): acceleration +, steering -, steering +, each by increasing magnitude.
 2. load_negatives on a mined directory, re-derived independently from the raw shard arrays:
    every negative comes from a usable state (control clean, drift < max), its action is the
    expert action plus a failing offset (after clipping), and no smaller offset of the same
@@ -8,6 +8,9 @@
    offset is clipped away at t.
 3. hinge_loss: zero at the expert action for m <= 1, exactly m at the negative, only the
    perturbed dimension gets a gradient, and a gradient step moves away from the negative.
+4. one-sided hinge: same values on the expert's side of the negative; beyond the negative it
+   is larger, and its gradient step always moves toward the expert (the two-sided one moves
+   away from the expert there); 0 anywhere from the m-point through and beyond the expert.
 
 Usage: python test_negatives.py MINED_DIR
 """
@@ -83,7 +86,34 @@ def test_hinge():
     print("hinge: OK")
 
 
+def test_hinge_one_sided():
+    torch.manual_seed(0)
+    a_star = torch.randn(64, 2) * torch.tensor([2.0, 0.05])
+    dims = torch.randint(0, 2, (64,))
+    i = torch.arange(64)
+    delta = torch.zeros(64, 2)
+    delta[i, dims] = torch.where(dims == 0, 1.0, 0.01) * torch.sign(torch.randn(64))
+    a_neg = a_star + delta
+    for frac in (0.3, 0.6, 0.9):  # between expert and negative: identical to the two-sided hinge
+        pred = a_star + frac * delta
+        assert torch.allclose(N.hinge_loss(pred, a_neg, a_star, dims, 1.0, one_sided=True),
+                              N.hinge_loss(pred, a_neg, a_star, dims, 1.0), atol=1e-5)
+    for frac in (0.0, -0.5, -3.0):  # at / beyond the expert, m = 0.5: no loss
+        assert N.hinge_loss(a_star + frac * delta, a_neg, a_star, dims, 0.5, one_sided=True).item() < 1e-5
+    pred = (a_star + 1.2 * delta).requires_grad_()  # beyond the negative
+    one = N.hinge_loss(pred, a_neg, a_star, dims, 0.5, one_sided=True)
+    assert abs(one.item() - 0.7) < 1e-4, one.item()  # m + 0.2
+    one.backward()
+    toward = lambda p: (p - a_star)[i, dims].abs()
+    assert (toward(pred.detach() - 1e-4 * pred.grad) < toward(pred.detach())).all()
+    pred2 = (a_star + 1.2 * delta).requires_grad_()
+    N.hinge_loss(pred2, a_neg, a_star, dims, 0.5).backward()
+    assert (toward(pred2.detach() - 1e-4 * pred2.grad) > toward(pred2.detach())).all()  # the flaw
+    print("one-sided hinge: OK (two-sided pushes away from the expert beyond the negative; one-sided toward)")
+
+
 if __name__ == "__main__":
     test_families()
     test_hinge()
+    test_hinge_one_sided()
     test_load()

@@ -6,7 +6,7 @@ For each run, on the mined negatives (states unaugmented, as at evaluation) and 
             further from the expert (the hinge is symmetric about a_neg_k)
   toward    mean of (pi_k - a*_k) * sign(delta_k) / |delta_k|: the policy's bias toward the
             failing direction, in units of the offset (0 = no bias, 1 = at the negative)
-and on all val samples the mean signed error pi - a* (accel, steering) and its median abs error.
+and on val (all samples, and speed >= 2 m/s) the mean signed error pi - a* and its median abs error.
 
 Usage: python diag_hinge.py MARGIN RUN [RUN ...]   (256x4 runs under ckpt/runs)
 """
@@ -22,7 +22,7 @@ import negatives
 
 PACKED = os.path.expanduser("~/WaymoOfflineAgent/data/packed")
 RUNS = "/w/20262/mnonna/ckpt/runs"
-FAMILY = ["steer -", "steer +", "accel +"]
+FAMILY = ["accel +", "steer -", "steer +"]  # negatives.families order
 
 
 def memmap_fields(path):
@@ -62,6 +62,7 @@ def main(margin, runs):
     delta = a_neg[i, dims] - a_star[i, dims]
     val_idx = np.arange(len(val["action"]))
     val_a = np.asarray(val["action"])
+    val_moving = np.asarray(val["ego"][:, 0]) >= 2.0
     print(f"margin {margin}; {len(rows)} negatives; |delta| per family: "
           + ", ".join(f"{FAMILY[f]} median {np.median(np.abs(delta[fam == f])):.3f}" for f in range(3)))
     for run in runs:
@@ -79,8 +80,9 @@ def main(margin, runs):
                   f"median {np.median(toward[m]):+.3f}  hinge mean {hinge[m].mean():.4f}")
         pv = predict(val, val_idx, keys)
         e = pv - val_a
-        print(f"  val: mean signed error accel {e[:, 0].mean():+.4f} steer {e[:, 1].mean():+.5f}; "
-              f"median |error| accel {np.median(np.abs(e[:, 0])):.4f} steer {np.median(np.abs(e[:, 1])):.5f}")
+        for name, m in (("all", slice(None)), ("speed >= 2", val_moving)):
+            print(f"  val {name}: mean signed error accel {e[m, 0].mean():+.4f} steer {e[m, 1].mean():+.5f}; "
+                  f"median |error| accel {np.median(np.abs(e[m, 0])):.4f} steer {np.median(np.abs(e[m, 1])):.5f}")
 
 
 if __name__ == "__main__":
