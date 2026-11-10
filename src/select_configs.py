@@ -14,7 +14,7 @@ import numpy as np
 D = sys.argv[1] if len(sys.argv) > 1 else "/w/20262/mnonna/outputs/eval"
 ARMS = {
     "1 BC (shared actor)": r"step2_bca_w256d4_s0_val",
-    "2 strong BC": r"step3_sbc_(c\d|drop\d+)_w256d4_s0_val",
+    "2 strong BC": r"step3_sbc_c\d_w256d4_s0_val",  # the 6-config sweep; drop* runs are ablations
     "3 hard negatives": r"step3_hn_.*_s0_val",
     "4 strong BC + CQL": r"step3_bccql_.*_s0_val",
     "5 AWR": r"step3_awr_.*_s0_val",
