@@ -13,6 +13,10 @@ epoch, which is I/O-bound on NFS):
        = compute_reward(state) precomputed at packing (stage 3.1 StochasticEpochRLDataset).
        Checkpoint every epoch -> models/cql_epoch_{N}.pth. --ego_dropout applies the sbc ego
        dropout to states and next states (independently).
+  bccql arm 4: cql with the TD3+BC actor loss of bccql.py (--bc_q_weight, CQL --cql_alpha),
+       on ego-dropout states. Validation and checkpoints as bca/sbc: val BC loss of the
+       deterministic action each epoch, best -> model.pth, last -> model_last.pth (plus
+       models/epoch_{N}.pth every 50 epochs).
   bca  bcs training (loss, optimizer, sampling, best-val checkpoint) on the shared policy
        of policy.py, i.e. the stage 3.1 Actor's deterministic action, on normalized states
        like cql. Checkpoints use the CQL format ({'actor_state_dict': ...}) so they evaluate
@@ -40,7 +44,7 @@ from augment import StrongBCAugment
 import negatives
 
 PACKED = os.path.expanduser("~/WaymoOfflineAgent/data/packed")
-FORMAT = {"bcs": "cql", "bca": "cql", "sbc": "cql", "hn": "cql", "cql": "cql", "bct": "bcs"}  # which packed format each algo trains on
+FORMAT = {"bcs": "cql", "bca": "cql", "sbc": "cql", "hn": "cql", "bccql": "cql", "cql": "cql", "bct": "bcs"}  # which packed format each algo trains on
 
 
 def state_normalizer(config, device):
@@ -187,14 +191,23 @@ def train_bc(args, config, train, val, run_dir, writer):
     save(os.path.join(run_dir, "model_last.pth"))
 
 
-def train_cql(args, config, train, run_dir, writer):
+def train_cql(args, config, train, run_dir, writer, val=None):
     from src.stage_3_1_structured_mlp_cql import cql_trainer
     device, rng = config.device, np.random.default_rng(args.seed)
     norm = state_normalizer(config, device)
     # CQLTrainer builds Actor(config) / Critic(config) itself; have it build the sized ones
     cql_trainer.Actor = lambda c: policy.sized_actor(c, args.width, args.depth)
     cql_trainer.Critic = lambda c: policy.sized_critic(c, args.width, args.depth)
-    trainer = cql_trainer.CQLTrainer(config=config, device=device)
+    if args.algo == "bccql":
+        from bccql import BCCQLTrainer
+        config.cql_alpha = args.cql_alpha
+        trainer = BCCQLTrainer(config=config, device=device, bc_q_weight=args.bc_q_weight)
+        loss_fn = WeightedMSELoss(os.path.join(run_dir, "action_weights_stage_2_6.pt")).to(device)
+        save = lambda path: torch.save({"actor_state_dict": trainer.actor.state_dict()}, path)
+        best = float("inf")
+        print(f"bc+cql: cql_alpha {config.cql_alpha}, bc_q_weight {args.bc_q_weight}, ego_dropout {args.ego_dropout}", flush=True)
+    else:
+        trainer = cql_trainer.CQLTrainer(config=config, device=device)
     augment = lambda s: s
     if args.ego_dropout > 0:
         ego_mean = torch.load(config.state_stats_structured_path, weights_only=True)["mean"]["ego"].to(device)
@@ -222,10 +235,32 @@ def train_cql(args, config, train, run_dir, writer):
                 writer.add_scalar("CQL/CQL_Term_Q1", losses["cql_loss_q1"], step)
                 writer.add_scalar("Reward/Mean", reward.mean().item(), step)
             step += 1
-        trainer.save(os.path.join(run_dir, "models", f"cql_epoch_{epoch + 1}.pth"))
-        print(f"Epoch {epoch + 1}/{config.num_epochs} -> step {step}, critic {float(losses['critic_loss']):.3f}, "
-              f"actor {float(losses['actor_loss']):.3f}, alpha {float(losses['alpha']):.3f} "
-              f"({time.time() - t0:.0f}s)", flush=True)
+        msg = (f"Epoch {epoch + 1}/{config.num_epochs} -> step {step}, critic {float(losses['critic_loss']):.3f}, "
+               f"actor {float(losses['actor_loss']):.3f}, alpha {float(losses['alpha']):.3f}")
+        if args.algo != "bccql":
+            trainer.save(os.path.join(run_dir, "models", f"cql_epoch_{epoch + 1}.pth"))
+        else:
+            trainer.actor.eval()
+            vtotal, vnb = 0.0, 0
+            with torch.no_grad():
+                for b in batches(np.arange(val.n), config.batch_size):
+                    pred = policy.deterministic_action(trainer.actor, norm(val.states(b, device)))
+                    vtotal += loss_fn(pred, val.get("action", b, device)).item(); vnb += 1
+            trainer.actor.train()
+            va = vtotal / vnb
+            writer.add_scalar("Loss/Validation", va, epoch)
+            writer.add_scalar("Loss/BC", losses["bc_loss"], step)
+            writer.add_scalar("Q/Mean", losses["q_mean"], step)
+            msg += f", bc {losses['bc_loss']:.4f}, q {losses['q_mean']:.2f}, Val Loss: {va:.6f}"
+            if va < best:
+                best = va
+                save(os.path.join(run_dir, "model.pth"))
+                msg += " -> best"
+            if (epoch + 1) % 50 == 0:
+                save(os.path.join(run_dir, "models", f"epoch_{epoch + 1}.pth"))
+        print(msg + f" ({time.time() - t0:.0f}s)", flush=True)
+    if args.algo == "bccql":
+        save(os.path.join(run_dir, "model_last.pth"))
 
 
 def main(args):
@@ -244,6 +279,9 @@ def main(args):
     train = PackedData(args.train_data or os.path.join(PACKED, f"{fmt}_train"))
     if args.algo == "cql":
         train_cql(args, config, train, args.run_dir, writer)
+    elif args.algo == "bccql":
+        train_cql(args, config, train, args.run_dir, writer,
+                  PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val")))
     else:
         val = PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val"))
         train_bc(args, config, train, val, args.run_dir, writer)
@@ -252,7 +290,7 @@ def main(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--algo", required=True, choices=["bcs", "bca", "sbc", "hn", "bct", "cql"])
+    p.add_argument("--algo", required=True, choices=["bcs", "bca", "sbc", "hn", "bct", "cql", "bccql"])
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--run_dir", required=True)
     p.add_argument("--epochs", type=int, required=True)
@@ -269,6 +307,8 @@ if __name__ == "__main__":
     p.add_argument("--hinge_weight", type=float, default=0.1, help="hn: weight beta of the hinge")
     p.add_argument("--neg_batch", type=int, default=256, help="hn: negatives per step")
     p.add_argument("--max_control_dev", type=float, default=1.0, help="hn: max control-branch drift (m)")
+    p.add_argument("--cql_alpha", type=float, default=10.0, help="bccql: CQL regularizer weight (upstream 10)")
+    p.add_argument("--bc_q_weight", type=float, default=2.5, help="bccql: TD3+BC Q weight (lambda = w / mean|Q|)")
     p.add_argument("--derived", default="/w/20262/mnonna/ckpt/derived")
     p.add_argument("--train_data", default=None, help="packed dir (default packed/FORMAT_train)")
     p.add_argument("--val_data", default=None, help="packed dir (default packed/FORMAT_val)")
