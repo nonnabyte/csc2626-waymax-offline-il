@@ -7,6 +7,8 @@ Stages (python jobs/validation.py STAGE [--submit]; prints the sbatch commands o
   tracker   no-learning baseline: pure pursuit on the route input, 6 configs on val (the arms'
             sweep budget); `tracker_test LA G` evaluates the chosen one on test.
   idm       reactive other vehicles (IDM): final configs x 5 seeds and the expert, on test.
+  seeds RUN0  a config re-selected under the corrected evaluation: seeds 1-4 trained from RUN0's
+            run_args (seed-0 run, name ending _s0), all 5 evaluated on test with --ego_history mean.
   noroute   no oracle route: arms 2-4 retrained with --drop_route (seed-0 recipe, seeds 0-2),
             evaluated on test with --route mean.
 Existing outputs are skipped.
@@ -76,6 +78,18 @@ def main(stage):
                 run = f"{base}_s{s}"
                 ego = ["--ego_history", "mean"] if ego_p10(run) else []
                 evaluate(run, "test", "idm", ["--sim_agents", "idm"] + ego)
+    elif stage == "seeds":
+        run0 = sys.argv[2]
+        assert run0.endswith("_s0") and ego_p10(run0), run0
+        a0 = json.load(open(os.path.join(R, run0, "run_args.json")))
+        for s in range(5):
+            n, dep = f"{run0[:-1]}{s}", None
+            if not os.path.exists(os.path.join(R, n, "model_last.pth")):
+                assert not os.path.exists(os.path.join(R, n)), f"{n}: incomplete run dir"
+                flags = [x for k, v in a0.items() if k not in NOT_FLAGS and v is not None for x in (f"--{k}", str(v))]
+                dep = sbatch(["sbatch", "-J", n, "jobs/train.sbatch", a0["algo"], str(s), str(a0["epochs"]),
+                              str(a0["lr"]), n] + flags)
+            evaluate(n, "test", "egomean", ["--ego_history", "mean"], dep=dep)
     elif stage == "noroute":
         for arm in ("arm2", "arm3", "arm4"):
             a0 = json.load(open(os.path.join(R, f"{FINAL[arm]}_s0", "run_args.json")))
