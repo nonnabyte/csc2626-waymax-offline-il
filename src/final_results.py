@@ -8,7 +8,9 @@ Comparisons A - B (difference of seed-mean success):
   bootstrap  95% percentile interval resampling seeds within each arm and test scenarios
              jointly for both arms (paired over scenarios), 10000 draws
 
-Usage: python final_results.py [EVAL_DIR]
+Usage: python final_results.py [EVAL_DIR] [TAG]
+  TAG (e.g. egomean, idm) reads RUN_test_TAG.json; runs without that file (arm 1 for egomean:
+  no ego dropout, so its evaluation is unchanged) fall back to RUN_test.json and are marked *.
 """
 import json, os, sys
 
@@ -16,6 +18,8 @@ import numpy as np
 from scipy import stats
 
 D = sys.argv[1] if len(sys.argv) > 1 else "/w/20262/mnonna/outputs/eval"
+TAG = sys.argv[2] if len(sys.argv) > 2 else None
+FALLBACK = set()
 SPLIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "splits", "test.txt")
 ARMS = {  # selected configs (select_configs.py on val); jobs/final_seeds.py runs them
     "1 BC": "step2_bca_w256d4",
@@ -33,6 +37,14 @@ METRICS = ("collided", "off_road", "goal_completed")
 
 def load(run, ids):
     path = os.path.join(D, f"{run}_test.json")
+    if TAG:
+        tagged = os.path.join(D, f"{run}_test_{TAG}.json")
+        if os.path.exists(tagged):
+            path = tagged
+        elif TAG == "egomean" and os.path.exists(path):
+            FALLBACK.add(run)
+        else:
+            return None
     if not os.path.exists(path):
         return None
     rows = {r["scenario_id"]: r for r in json.load(open(path))["per_scenario_results"]}
@@ -62,6 +74,8 @@ def main():
         err = sum(r[2] for r in done)
         print(line + (f"  ERRORS {err}" if err else "") + (f"  [{len(done)}/5 seeds]" if len(done) < 5 else ""))
         S[arm] = np.stack([r[0] for r in done])
+        if any(f"{base}_s{s}" in FALLBACK for s in SEEDS):
+            print(21 * chr(32) + f"* untagged evals (unaffected by {TAG})")
 
     rng = np.random.default_rng(0)
     B = 10000
