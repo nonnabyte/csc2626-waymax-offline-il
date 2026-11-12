@@ -33,6 +33,9 @@ epoch, which is I/O-bound on NFS):
   --steer_weight k (sbc ablation): the training loss multiplies the steering squared error by k
        (arm 3 control: the hinge mostly tightens steering); validation keeps the upstream loss.
 --width/--depth resize the stage 3.1 Actor/Critic (bca, sbc, cql); 256/2 is upstream.
+--drop_route (validation: no oracle route): the 'route' input (logged SDC positions 0.5..5 s
+  ahead) is replaced by its training mean in every train and val sample, for all algorithms;
+  evaluate with evaluate.py --route mean. The goal features in 'rules' are kept.
 
 Usage: python train_fast.py --algo bcs --seed 0 --epochs 500 --lr 1e-4 --run_dir DIR
 """
@@ -296,6 +299,12 @@ def train_cql(args, config, train, run_dir, writer, val=None):
         save(os.path.join(run_dir, "model_last.pth"))
 
 
+def drop_route(data, config):
+    route_mean = torch.load(config.state_stats_structured_path, weights_only=True)["mean"]["route"]
+    data.fields["route"] = route_mean.to(data.fields["route"].dtype).expand_as(data.fields["route"])
+    return data
+
+
 def main(args):
     os.makedirs(args.run_dir, exist_ok=False)
     np.random.seed(args.seed); torch.manual_seed(args.seed); torch.cuda.manual_seed_all(args.seed)
@@ -310,14 +319,18 @@ def main(args):
     writer = SummaryWriter(os.path.join(args.run_dir, "tb"))
     fmt = FORMAT[args.algo]
     train = PackedData(args.train_data or os.path.join(PACKED, f"{fmt}_train"))
+    load_val = lambda: PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val"))
+    if args.drop_route:
+        assert args.algo in ("sbc", "hn", "bccql"), "--drop_route: strong-BC-based arms only"
+        train = drop_route(train, config)
+        load_val = lambda: drop_route(PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val")), config)
+        print("route input replaced by its training mean (train and val)", flush=True)
     if args.algo == "cql":
         train_cql(args, config, train, args.run_dir, writer)
     elif args.algo == "bccql":
-        train_cql(args, config, train, args.run_dir, writer,
-                  PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val")))
+        train_cql(args, config, train, args.run_dir, writer, load_val())
     else:
-        val = PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val"))
-        train_bc(args, config, train, val, args.run_dir, writer)
+        train_bc(args, config, train, load_val(), args.run_dir, writer)
     writer.close()
 
 
@@ -349,6 +362,7 @@ if __name__ == "__main__":
     p.add_argument("--bc_mode", default="td3bc", choices=["td3bc", "fixed"], help="bccql: actor BC regularizer form")
     p.add_argument("--bc_weight", type=float, default=1.0, help="bccql --bc_mode fixed: BC weight")
     p.add_argument("--bc_q_weight", type=float, default=2.5, help="bccql: TD3+BC Q weight (lambda = w / mean|Q|)")
+    p.add_argument("--drop_route", action="store_true", help="validation: route input replaced by its training mean")
     p.add_argument("--derived", default="/w/20262/mnonna/ckpt/derived")
     p.add_argument("--train_data", default=None, help="packed dir (default packed/FORMAT_train)")
     p.add_argument("--val_data", default=None, help="packed dir (default packed/FORMAT_val)")
