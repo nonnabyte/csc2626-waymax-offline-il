@@ -74,6 +74,16 @@ def test_idm(files):
         assert np.array_equal(np.asarray(st_on.valid)[others], np.asarray(st_ref.valid)[others])
         first = np.argmax((dev * both)[m].max(axis=0) > 0) if m.any() and moved.max() > 0 else dev.shape[1]
         assert np.all(dev[np.asarray(s0.object_metadata.is_sdc)][0, :first + 1] == 0), "SDC must match until IDM deviates"
+        cap, _ = rollout(env, s0, jax.jit(lambda st, a: E.idm_step(env, st, a, mask, vel, capped=True)))
+        sc, lg = cap[-1].sim_trajectory, cap[-1].log_trajectory
+        fwd = np.asarray((sc.x - lg.x) * jnp.cos(lg.yaw) + (sc.y - lg.y) * jnp.sin(lg.yaw))[:, t0 + 1:]
+        okc = np.asarray(sc.valid & lg.valid)[:, t0 + 1:]
+        assert (fwd * okc)[m].max(initial=0) < 1e-3, "capped IDM vehicle ahead of its log"
+        devc = np.linalg.norm(np.asarray(sc.xy - lg.xy), axis=-1)[:, t0 + 1:] * okc
+        assert np.all(devc[others] == 0)
+        print(f"  capped: max ahead-of-log {(fwd * okc)[m].max(initial=0):.4f} m, max deviation {devc[m].max(initial=0):.1f} m "
+              f"(median {np.median(devc[m].max(axis=1)) if m.any() else 0:.2f}); SDC final offset "
+              f"{np.linalg.norm(np.asarray(sc.xy - st_ref.xy), axis=-1)[sdc, -1]:.2f} m")
         print(f"{os.path.basename(path)}: no-IDM step == env.step; {m.sum()} IDM vehicles, "
               f"max deviation from log {moved.max() if len(moved) else 0:.1f} m (median {np.median(moved) if len(moved) else 0:.1f}), "
               f"{others.sum()} objects on log; SDC final offset {dev[np.asarray(s0.object_metadata.is_sdc)][0, -1]:.2f} m")

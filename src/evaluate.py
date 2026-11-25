@@ -23,6 +23,11 @@ Validation options (defaults reproduce the evaluation above exactly):
                        as --ego_dropout 1.0 training always did (otherwise the real values enter
                        through first-layer weights that never received a gradient).
   --route mean         cql: route input fed as its training mean (runs trained with --drop_route).
+  --goal mean          cql: goal features rules[0:3] fed as their training mean (--drop_goal runs).
+  --sim_agents idm_capped  as idm, but a vehicle never gets ahead of its logged motion: whenever its
+                       IDM position would be in front of its next logged position (along the logged
+                       heading) it takes the logged state. Vehicles can still slow down for the SDC,
+                       but keep the stops (lights, queues) their logs made.
   --sim_agents idm     other moving vehicles are driven by Waymax's IDMRoutePolicy along their
                        logged paths (reactive to the SDC) instead of replaying the log; desired
                        speed = each vehicle's max logged speed. Static objects (max logged speed
@@ -60,12 +65,13 @@ EXPERT = None
 # --ego_history mean: raw ego vector whose accel / yaw_rate entries replace the real ones.
 EGO_MEAN = None
 ROUTE_MEAN = None  # --route mean: training-mean route replacing the logged future waypoints
+GOAL_MEAN = None  # --goal mean: training mean of rules[0:3]
 SIM_AGENTS = "log"
 TRACKER = None  # (lookahead s, accel gain) for --model_type tracker
 EXTRAS = []  # per-rollout driving metrics, in scenario order
 
 
-def idm_step(env, state, sdc_action, idm_mask, desired_vel):
+def idm_step(env, state, sdc_action, idm_mask, desired_vel, capped=False):
     """env.step with the vehicles in idm_mask driven by IDMRoutePolicy. With idm_mask all False
     this is env.step exactly (dynamics.forward = compute_update + apply_trajectory_update_to_state,
     SDC controlled, objects injected as logged)."""
@@ -77,6 +83,11 @@ def idm_step(env, state, sdc_action, idm_mask, desired_vel):
     current = datatypes.dynamic_slice(state.sim_trajectory, state.timestep, 1, axis=-1)
     upd_sdc = env.dynamics.compute_update(action, current)
     upd_idm = agents.IDMRoutePolicy(desired_vel=desired_vel).update_trajectory(state)
+    if capped:
+        log = datatypes.dynamic_slice(state.log_trajectory, state.timestep + 1, 1, axis=-1)
+        ahead = log.valid & ((upd_idm.x - log.x) * jnp.cos(log.yaw) + (upd_idm.y - log.y) * jnp.sin(log.yaw) > 0)
+        upd_log = datatypes.TrajectoryUpdate(x=log.x, y=log.y, yaw=log.yaw, vel_x=log.vel_x, vel_y=log.vel_y, valid=log.valid)
+        upd_idm = jax.tree_util.tree_map(lambda a, b: jnp.where(ahead, a, b), upd_log, upd_idm)
     upd = jax.tree_util.tree_map(lambda a, b: jnp.where(is_sdc[:, None], a, b), upd_sdc, upd_idm)
     log_next_valid = datatypes.dynamic_slice(state.log_trajectory.valid, state.timestep + 1, 1, axis=-1)[:, 0]
     controlled = is_sdc | (idm_mask & current.valid[:, 0] & log_next_valid)
@@ -134,9 +145,9 @@ def run_single_rollout(env, initial_state, model, model_type, config, map_data_d
     sdc_index = featurize.sdc
     first_step = int(current_state.timestep)
     jit_step = jax.jit(env.step)
-    if SIM_AGENTS == "idm":
+    if SIM_AGENTS != "log":
         idm_mask, desired_vel = idm_agents(current_state)
-        jit_idm = jax.jit(lambda st, a: idm_step(env, st, a, idm_mask, desired_vel))
+        jit_idm = jax.jit(lambda st, a: idm_step(env, st, a, idm_mask, desired_vel, capped=SIM_AGENTS == "idm_capped"))
     actions = []
 
     for _ in range(current_state.remaining_timesteps):
@@ -149,7 +160,7 @@ def run_single_rollout(env, initial_state, model, model_type, config, map_data_d
         actions.append(np.clip(np.asarray(action_kinematic), env.dynamics.action_spec().minimum,
                                env.dynamics.action_spec().maximum))
 
-        if SIM_AGENTS == "idm":
+        if SIM_AGENTS != "log":
             current_state = jit_idm(current_state, jnp.asarray(action_kinematic))
             continue
         all_agent_actions = jnp.zeros((current_state.num_objects, 2))
@@ -166,6 +177,8 @@ def policy_action(model, model_type, config, feature_dict):
         feature_dict = dict(feature_dict, ego=np.concatenate([feature_dict['ego'][:1], EGO_MEAN[1:]]).astype(np.float32))
     if ROUTE_MEAN is not None:
         feature_dict = dict(feature_dict, route=ROUTE_MEAN)
+    if GOAL_MEAN is not None:
+        feature_dict = dict(feature_dict, rules=np.concatenate([GOAL_MEAN, feature_dict['rules'][3:]]).astype(np.float32))
     state_dict_tensor = {k: torch.from_numpy(v).to(config.device).unsqueeze(0) for k, v in feature_dict.items()}
     if model_type == 'cql' and STATE_STATS is not None:
         mean, std = STATE_STATS
@@ -204,13 +217,17 @@ if __name__ == "__main__":
                         help="cql: 'mean' feeds ego accel / yaw_rate as their training mean (--ego_dropout 1.0 runs)")
     parser.add_argument('--route', choices=['log', 'mean'], default='log',
                         help="cql: 'mean' feeds the route as its training mean (--drop_route runs)")
-    parser.add_argument('--sim_agents', choices=['log', 'idm'], default='log', help="other vehicles: log replay or IDM")
+    parser.add_argument('--sim_agents', choices=['log', 'idm', 'idm_capped'], default='log',
+                        help="other vehicles: log replay, IDM, or IDM never ahead of the log")
+    parser.add_argument('--goal', choices=['log', 'mean'], default='log',
+                        help="cql: 'mean' feeds the goal features rules[0:3] as their training mean (--drop_goal runs)")
     parser.add_argument('--pp_lookahead', type=float, default=1.0, help="tracker: lookahead time (s)")
     parser.add_argument('--pp_accel_gain', type=float, default=1.0, help="tracker: speed gain (1/s)")
     args = parser.parse_args()
     assert args.model_type in ('expert', 'tracker') or args.checkpoint_path, "--checkpoint_path is required"
     assert args.ego_history == 'real' or args.model_type == 'cql', "--ego_history mean: cql checkpoints only"
     assert args.route == 'log' or args.model_type == 'cql', "--route mean: cql checkpoints only"
+    assert args.goal == 'log' or args.route == 'mean', "--goal mean: with --route mean only"
     SIM_AGENTS = args.sim_agents
     print(f"sim agents: {SIM_AGENTS}, ego history: {args.ego_history}")
     # cql checkpoints (CQL and bca runs) hold a policy.py actor; upstream main() builds CQL_Actor(config)
@@ -229,6 +246,9 @@ if __name__ == "__main__":
             print(f"ego accel / yaw_rate fed as training mean {EGO_MEAN[1:].tolist()}")
         if args.route == 'mean':
             ROUTE_MEAN = stats['mean']['route'].cpu().numpy().astype(np.float32)
+        if args.goal == 'mean':
+            GOAL_MEAN = stats['mean']['rules'][:3].cpu().numpy().astype(np.float32)
+            print("goal features fed as their training mean")
             print("route fed as its training mean")
     print(f"features: {'stage26' if args.model_type == 'bct' else FEATURE_VARIANT}")
     if args.scenario_list:
@@ -273,6 +293,7 @@ if __name__ == "__main__":
     # record the real model type, the evaluation options and the driving metrics in the saved summary
     summary['model_type'] = model_type
     summary['sim_agents'], summary['ego_history'], summary['route'] = args.sim_agents, args.ego_history, args.route
+    summary['goal'] = args.goal
     if model_type == 'tracker':
         summary['tracker'] = {'lookahead_s': args.pp_lookahead, 'accel_gain': args.pp_accel_gain}
     rows = [r for r in summary['per_scenario_results'] if 'error' not in r]

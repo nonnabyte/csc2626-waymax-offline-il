@@ -89,6 +89,22 @@ def test_fixed_zero_weight():
     print("bc_mode fixed, bc_weight 0 == upstream train_step: OK (5 steps, all parameters identical)")
 
 
+def test_rl_weight_zero():
+    """rl_weight 0: the actor step is the BC term's alone (no dependence on the critic)."""
+    outs = []
+    for scale in (1.0, 50.0):
+        torch.manual_seed(0); t = BCCQLTrainer(config(), "cpu", bc_mode="fixed", bc_weight=100.0, rl_weight=0.0)
+        with torch.no_grad():
+            for prm in t.critic.parameters():
+                prm.mul_(scale)  # a very different critic must not change the actor
+        g = torch.Generator().manual_seed(1)
+        for step in range(3):
+            torch.manual_seed(100 + step); t.train_step(batch(64, g))
+        outs.append([prm.clone() for prm in t.actor.parameters()])
+    assert all(torch.equal(a, b) for a, b in zip(*outs))
+    print("rl_weight 0: actor update independent of the critic: OK")
+
+
 def test_diagnostic_noop():
     runs = []
     for every in (True, False):
@@ -128,4 +144,5 @@ if __name__ == "__main__":
     test_bc_term()
     test_bc_pull()
     test_fixed_zero_weight()
+    test_rl_weight_zero()
     test_diagnostic_noop()

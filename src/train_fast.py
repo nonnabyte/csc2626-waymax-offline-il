@@ -35,7 +35,8 @@ epoch, which is I/O-bound on NFS):
 --width/--depth resize the stage 3.1 Actor/Critic (bca, sbc, cql); 256/2 is upstream.
 --drop_route (validation: no oracle route): the 'route' input (logged SDC positions 0.5..5 s
   ahead) is replaced by its training mean in every train and val sample, for all algorithms;
-  evaluate with evaluate.py --route mean. The goal features in 'rules' are kept.
+  evaluate with evaluate.py --route mean. The goal features in 'rules' are kept unless
+  --drop_goal (rules[0:3] -> training mean; evaluate.py --goal mean).
 
 Usage: python train_fast.py --algo bcs --seed 0 --epochs 500 --lr 1e-4 --run_dir DIR
 """
@@ -235,12 +236,12 @@ def train_cql(args, config, train, run_dir, writer, val=None):
         from bccql import BCCQLTrainer
         config.cql_alpha = args.cql_alpha
         trainer = BCCQLTrainer(config=config, device=device, bc_q_weight=args.bc_q_weight,
-                               bc_mode=args.bc_mode, bc_weight=args.bc_weight)
+                               bc_mode=args.bc_mode, bc_weight=args.bc_weight, rl_weight=args.rl_weight)
         loss_fn = WeightedMSELoss(os.path.join(run_dir, "action_weights_stage_2_6.pt")).to(device)
         save = lambda path: torch.save({"actor_state_dict": trainer.actor.state_dict()}, path)
         best = float("inf")
         print(f"bc+cql: cql_alpha {config.cql_alpha}, bc_mode {args.bc_mode}, bc_q_weight {args.bc_q_weight}, "
-              f"bc_weight {args.bc_weight}, ego_dropout {args.ego_dropout}", flush=True)
+              f"bc_weight {args.bc_weight}, rl_weight {args.rl_weight}, ego_dropout {args.ego_dropout}", flush=True)
     else:
         trainer = cql_trainer.CQLTrainer(config=config, device=device)
     augment = lambda s: s
@@ -305,6 +306,15 @@ def drop_route(data, config):
     return data
 
 
+def drop_goal(data, config):
+    """rules[0:3] = [dist_to_goal, goal_dir_x, goal_dir_y] (to the logged final position) -> training mean."""
+    mean = torch.load(config.state_stats_structured_path, weights_only=True)["mean"]["rules"]
+    rules = data.fields["rules"].clone()
+    rules[:, :3] = mean[:3].to(rules.dtype)
+    data.fields["rules"] = rules
+    return data
+
+
 def main(args):
     os.makedirs(args.run_dir, exist_ok=False)
     np.random.seed(args.seed); torch.manual_seed(args.seed); torch.cuda.manual_seed_all(args.seed)
@@ -325,6 +335,11 @@ def main(args):
         train = drop_route(train, config)
         load_val = lambda: drop_route(PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val")), config)
         print("route input replaced by its training mean (train and val)", flush=True)
+    if args.drop_goal:
+        assert args.drop_route, "--drop_goal: with --drop_route only"
+        train = drop_goal(train, config)
+        load_val = lambda: drop_goal(drop_route(PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val")), config), config)
+        print("goal features (rules[0:3]) replaced by their training mean (train and val)", flush=True)
     if args.algo == "cql":
         train_cql(args, config, train, args.run_dir, writer)
     elif args.algo == "bccql":
@@ -361,6 +376,8 @@ if __name__ == "__main__":
     p.add_argument("--cql_alpha", type=float, default=10.0, help="bccql: CQL regularizer weight (upstream 10)")
     p.add_argument("--bc_mode", default="td3bc", choices=["td3bc", "fixed"], help="bccql: actor BC regularizer form")
     p.add_argument("--bc_weight", type=float, default=1.0, help="bccql --bc_mode fixed: BC weight")
+    p.add_argument("--rl_weight", type=float, default=1.0, help="bccql --bc_mode fixed: weight of the upstream actor loss (0 = BC term only)")
+    p.add_argument("--drop_goal", action="store_true", help="validation: goal features (rules[0:3]) replaced by their training mean")
     p.add_argument("--bc_q_weight", type=float, default=2.5, help="bccql: TD3+BC Q weight (lambda = w / mean|Q|)")
     p.add_argument("--drop_route", action="store_true", help="validation: route input replaced by its training mean")
     p.add_argument("--derived", default="/w/20262/mnonna/ckpt/derived")

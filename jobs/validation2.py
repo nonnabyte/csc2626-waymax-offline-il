@@ -1,0 +1,98 @@
+"""Second round of validation experiments (one per open uncertainty). Uses jobs/validation.py helpers.
+
+Stages (python jobs/validation2.py STAGE [--submit]; existing runs / outputs are skipped):
+  noroute   no-route runs completed to 5 seeds (arms 2, 3 first selection, 4) + arm 3 re-selected config
+  nogoal    no route AND no goal features (--drop_goal): arms 2, 3, 4, 5 seeds
+  norl      arm 4 without RL (--rl_weight 0: same trainer, lr, batches; actor trained by the BC term
+            only), 5 seeds: test (ego-masked), test with IDM, and its no-route version
+  seeds10   seeds 5-9 of the steering control and arm 2 (how often does a seed collapse?)
+  last      model_last.pth instead of the best-val-loss checkpoint: arm 2 and control, 5 seeds, test
+  robust    selection robustness: seeds 1, 2 of every arm 3 / arm 4 / control sweep config, on val
+  idmcap    IDM vehicles that never get ahead of their logs: expert, tracker, all arms x 5 seeds, test
+"""
+import json, os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import validation as V
+from validation import R, O, NOT_FLAGS, SPLIT, sbatch
+
+A1, A2, A3, A3OLD, A4, CTL = ("step2_bca_w256d4", "step3_sbc_drop10_w256d4", "step3_hn1p10_m10_b001_w256d4",
+                              "step3_hn1p10_m05_b001_w256d4", "step3_bccql3p10_a10_bw100_w256d4",
+                              "step3_sbcsw100_drop10_w256d4")
+EGO = ["--ego_history", "mean"]
+
+
+def train(name, base, seed, extra=()):
+    """Train `name` from base's seed-0 run_args (+ extra flags) unless it exists; returns a job id or None."""
+    if os.path.exists(os.path.join(R, name, "model_last.pth")):
+        return None
+    assert not os.path.exists(os.path.join(R, name)), f"{name}: incomplete run dir"
+    a0 = json.load(open(os.path.join(R, f"{base}_s0", "run_args.json")))
+    flags = []
+    for k, v in a0.items():
+        if k in NOT_FLAGS or v is None or v is False:
+            continue
+        flags += [f"--{k}"] if v is True else [f"--{k}", str(v)]
+    return sbatch(["sbatch", "-J", name, "jobs/train.sbatch", a0["algo"], str(seed), str(a0["epochs"]), str(a0["lr"]),
+                   name] + flags + list(extra))
+
+
+def evaluate(run, split, tag, extra=(), dep=None, ckpt="model.pth"):
+    out = os.path.join(O, f"{run}_{split}_{tag}.json")
+    if os.path.exists(out):
+        return
+    d = os.path.join(R, run)
+    sbatch(["sbatch", "-J", f"ev_{run}_{split}_{tag}"] + ([f"--dependency=afterok:{dep}"] if dep else [])
+           + ["jobs/eval.sbatch", "cql", os.path.join(d, ckpt), out, "--scenario_list", SPLIT[split], "--state_stats",
+              os.path.join(d, "state_stats_structured.pt"), "--width", "256", "--depth", "4"] + list(extra))
+
+
+def main(stage):
+    short = lambda b: b.replace("step3_", "")
+    if stage == "noroute":
+        for base, seeds in ((A2, (3, 4)), (A3OLD, (3, 4)), (A4, (3, 4)), (A3, range(5))):
+            for s in seeds:
+                n = f"step4_{short(base)}_noroute_s{s}"
+                evaluate(n, "test", "egomean", EGO + ["--route", "mean"], train(n, base, s, ["--drop_route"]))
+    elif stage == "nogoal":
+        for base in (A2, A3, A4):
+            for s in range(5):
+                n = f"step4_{short(base)}_nogoal_s{s}"
+                evaluate(n, "test", "egomean", EGO + ["--route", "mean", "--goal", "mean"],
+                         train(n, base, s, ["--drop_route", "--drop_goal"]))
+    elif stage == "norl":
+        for s in range(5):
+            n = f"step4_{short(A4)}_norl_s{s}"
+            j = train(n, A4, s, ["--rl_weight", "0"])
+            evaluate(n, "test", "egomean", EGO, j)
+            evaluate(n, "test", "idm", EGO + ["--sim_agents", "idm"], j)
+            n = f"step4_{short(A4)}_norl_noroute_s{s}"
+            evaluate(n, "test", "egomean", EGO + ["--route", "mean"], train(n, A4, s, ["--rl_weight", "0", "--drop_route"]))
+    elif stage == "seeds10":
+        for base in (CTL, A2):
+            for s in range(5, 10):
+                n = f"{base}_s{s}"
+                evaluate(n, "test", "egomean", EGO, train(n, base, s))
+    elif stage == "last":
+        for base in (CTL, A2):
+            for s in range(5):
+                evaluate(f"{base}_s{s}", "test", "egomean_last", EGO, ckpt="model_last.pth")
+    elif stage == "robust":
+        for run0 in V.SWEEP_P10[1:]:  # arm 3, arm 4, control sweep configs
+            for s in (1, 2):
+                n = f"{run0[:-1]}{s}"
+                evaluate(n, "val", "egomean", EGO, train(n, run0[:-3], s))
+    elif stage == "idmcap":
+        cap = ["--sim_agents", "idm_capped"]
+        for name, mt, extra in (("expert", "expert", []), ("tracker_la0.5_g2.0", "tracker", ["--pp_lookahead", "0.5", "--pp_accel_gain", "2.0"])):
+            V.evaluate(name, "test", "idmcap", extra + cap, model_type=mt)
+        for base in (A1, A2, A3, A4, CTL):
+            for s in range(5):
+                evaluate(f"{base}_s{s}", "test", "idmcap", cap + ([] if base == A1 else EGO))
+    else:
+        raise SystemExit(__doc__)
+
+
+if __name__ == "__main__":
+    V.SUBMIT = "--submit" in sys.argv
+    main(sys.argv[1] if len(sys.argv) > 1 else "")
