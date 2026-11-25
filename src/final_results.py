@@ -24,14 +24,22 @@ SPLIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "splits",
 ARMS = {  # selected configs (select_configs.py on val); jobs/final_seeds.py runs them
     "1 BC": "step2_bca_w256d4",
     "2 strong BC": "step3_sbc_drop10_w256d4",
-    "3 hard negatives": "step3_hn1p10_m05_b001_w256d4",
+    # re-selected under the ego-masked val eval (jobs/validation.py seeds); first selection kept below
+    "3 hard negatives": "step3_hn1p10_m10_b001_w256d4",
+    "3 hn (1st select)": "step3_hn1p10_m05_b001_w256d4",
     "4 strong BC + CQL": "step3_bccql3p10_a10_bw100_w256d4",
     "ctl steer x100": "step3_sbcsw100_drop10_w256d4",
+    # no oracle route (train_fast --drop_route, evaluate --route mean; 3 seeds); arm 3 = 1st selection
+    "2 no route": "step4_sbc_drop10_w256d4_noroute",
+    "3 no route": "step4_hn1p10_m05_b001_w256d4_noroute",
+    "4 no route": "step4_bccql3p10_a10_bw100_w256d4_noroute",
 }
 SEEDS = range(5)
 COMPARE = [("2 strong BC", "1 BC"), ("3 hard negatives", "2 strong BC"), ("4 strong BC + CQL", "2 strong BC"),
            ("ctl steer x100", "2 strong BC"), ("3 hard negatives", "ctl steer x100"),
-           ("4 strong BC + CQL", "ctl steer x100"), ("3 hard negatives", "4 strong BC + CQL")]
+           ("4 strong BC + CQL", "ctl steer x100"), ("3 hard negatives", "4 strong BC + CQL"),
+           ("3 hard negatives", "3 hn (1st select)"), ("3 no route", "2 no route"), ("4 no route", "2 no route"),
+           ("4 no route", "3 no route")]
 METRICS = ("collided", "off_road", "goal_completed")
 
 
