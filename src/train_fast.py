@@ -161,6 +161,7 @@ def train_bc(args, config, train, val, run_dir, writer):
               f"mean {w_all.mean():.3f}, p5/p50/p95 {np.quantile(w_all.numpy(), [.05, .5, .95]).round(3).tolist()}, "
               f"at max {(w_all >= args.awr_max_weight).float().mean():.2%}", flush=True)
         adv = adv.to(device)
+    assert args.bc_loss == "upstream" or (args.algo == "sbc" and args.steer_weight == 1), "--bc_loss: sbc ablation only"
     if args.steer_weight != 1:
         assert args.algo == "sbc", "--steer_weight: sbc ablation only"
         steer_w = torch.tensor([1.0, args.steer_weight], device=device)
@@ -183,6 +184,9 @@ def train_bc(args, config, train, val, run_dir, writer):
                 loss = (w * awr.per_sample_weighted_mse(loss_fn, predict(states), action)).mean()
             elif args.steer_weight != 1:
                 loss = awr.per_sample_weighted_mse(loss_fn, predict(states), action, steer_w).mean()
+            elif args.bc_loss == "normalized":
+                # arm 4's BC term (bccql.py, bc_weight 100): squared error in the actor's [-1, 1] action units
+                loss = 100.0 * (((predict(states) - action) / model.action_scale) ** 2).sum(-1).mean()
             else:
                 loss = loss_fn(predict(states), action)
             if args.algo == "hn":
@@ -361,6 +365,8 @@ if __name__ == "__main__":
     p.add_argument("--depth", type=int, default=policy.BASE_DEPTH, help="bca/cql policy depth")
     p.add_argument("--ego_dropout", type=float, default=0.0, help="sbc/cql: P(drop ego accel/yaw rate)")
     p.add_argument("--steer_weight", type=float, default=1.0, help="sbc ablation: training weight of the steering squared error")
+    p.add_argument("--bc_loss", default="upstream", choices=["upstream", "normalized"],
+                   help="sbc ablation: training loss = arm 4's BC term (validation / checkpointing keep the upstream loss)")
     p.add_argument("--perturb_prob", type=float, default=0.0, help="sbc: P(perturb ego pose)")
     p.add_argument("--perturb_lat", type=float, default=1.0, help="sbc: max lateral offset (m)")
     p.add_argument("--perturb_yaw", type=float, default=0.1, help="sbc: max heading offset (rad)")

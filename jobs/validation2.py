@@ -12,6 +12,7 @@ Stages (python jobs/validation2.py STAGE [--submit]; existing runs / outputs are
   lr        why is arm 4 without RL (98.2) better than the steering control (95.0)? Their BC losses weight
             steering ~alike; the trainers differ mainly in learning rate (3e-5 vs 1e-4). Swap it, 5 seeds, test:
             control / arm 2 / arm 3 at 3e-5, arm 4 without RL at 1e-4
+  bcloss    arm 2 trained with arm 4's BC term (--bc_loss normalized) in the BC trainer, 5 seeds, test
 """
 import json, os, sys
 
@@ -98,6 +99,10 @@ def main(stage):
             for s in range(5):
                 n = f"step4_{short(base)}_{tag}_s{s}"
                 evaluate(n, "test", "egomean", EGO, train(n, base, s, extra, lr=lr))
+    elif stage == "bcloss":
+        for s in range(5):
+            n = f"step4_{short(A2)}_normloss_s{s}"
+            evaluate(n, "test", "egomean", EGO, train(n, A2, s, ["--bc_loss", "normalized"]))
     else:
         raise SystemExit(__doc__)
 
