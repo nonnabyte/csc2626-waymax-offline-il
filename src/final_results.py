@@ -4,7 +4,7 @@ Per run, success is recomputed from the per-scenario results (goal reached, no c
 off-road; scenarios with errors count as failures) and the scenario set is checked against
 splits/test.txt. Per arm: mean and sd over seeds, and the 95% t interval of the mean.
 Comparisons A - B (difference of seed-mean success):
-  welch      seeds as the units (n=5 per arm), Welch t-test; ignores which scenarios
+  welch      seeds as the units (n=5 per arm unless noted), Welch t-test; ignores which scenarios
   bootstrap  95% percentile interval resampling seeds within each arm and test scenarios
              jointly for both arms (paired over scenarios), 10000 draws
 
@@ -29,17 +29,31 @@ ARMS = {  # selected configs (select_configs.py on val); jobs/final_seeds.py run
     "3 hn (1st select)": "step3_hn1p10_m05_b001_w256d4",
     "4 strong BC + CQL": "step3_bccql3p10_a10_bw100_w256d4",
     "ctl steer x100": "step3_sbcsw100_drop10_w256d4",
-    # no oracle route (train_fast --drop_route, evaluate --route mean; 3 seeds); arm 3 = 1st selection
+    # no oracle route (train_fast --drop_route, evaluate --route mean); arm 3 = 1st selection
     "2 no route": "step4_sbc_drop10_w256d4_noroute",
     "3 no route": "step4_hn1p10_m05_b001_w256d4_noroute",
     "4 no route": "step4_bccql3p10_a10_bw100_w256d4_noroute",
+    # second validation round (jobs/validation2.py)
+    "3 no route (m10)": "step4_hn1p10_m10_b001_w256d4_noroute",
+    "4 without RL": "step4_bccql3p10_a10_bw100_w256d4_norl",  # --rl_weight 0: same trainer, BC term only
+    "4 w/o RL no route": "step4_bccql3p10_a10_bw100_w256d4_norl_noroute",
+    "2 no route/goal": "step4_sbc_drop10_w256d4_nogoal",
+    "3 no route/goal": "step4_hn1p10_m10_b001_w256d4_nogoal",
+    "4 no route/goal": "step4_bccql3p10_a10_bw100_w256d4_nogoal",
+    "2 (10 seeds)": ("step3_sbc_drop10_w256d4", range(10)),
+    "ctl (10 seeds)": ("step3_sbcsw100_drop10_w256d4", range(10)),
 }
 SEEDS = range(5)
 COMPARE = [("2 strong BC", "1 BC"), ("3 hard negatives", "2 strong BC"), ("4 strong BC + CQL", "2 strong BC"),
            ("ctl steer x100", "2 strong BC"), ("3 hard negatives", "ctl steer x100"),
            ("4 strong BC + CQL", "ctl steer x100"), ("3 hard negatives", "4 strong BC + CQL"),
            ("3 hard negatives", "3 hn (1st select)"), ("3 no route", "2 no route"), ("4 no route", "2 no route"),
-           ("4 no route", "3 no route")]
+           ("4 no route", "3 no route"),
+           ("4 without RL", "4 strong BC + CQL"), ("4 without RL", "3 hard negatives"),
+           ("4 without RL", "2 strong BC"), ("4 w/o RL no route", "4 no route"),
+           ("3 no route (m10)", "2 no route"), ("4 no route", "3 no route (m10)"),
+           ("3 no route/goal", "2 no route/goal"), ("3 no route/goal", "4 no route/goal"),
+           ("ctl (10 seeds)", "2 (10 seeds)")]
 METRICS = ("collided", "off_road", "goal_completed")
 
 
@@ -69,7 +83,8 @@ def main():
     S = {}
     print(f"test split: {len(ids)} scenarios\n")
     for arm, base in ARMS.items():
-        runs = [load(f"{base}_s{s}", ids) for s in SEEDS]
+        base, seeds = base if isinstance(base, tuple) else (base, SEEDS)
+        runs = [load(f"{base}_s{s}", ids) for s in seeds]
         done = [r for r in runs if r is not None]
         if not done:
             print(f"{arm:20s} no results yet"); continue
@@ -80,9 +95,9 @@ def main():
             line += f"  mean {succ.mean():5.1f} sd {succ.std(ddof=1):4.2f} (95% CI ±{h:.1f})"
         line += "  " + "  ".join(f"{k} {100 * np.mean([r[1][k] for r in done]):5.1f}" for k in METRICS)
         err = sum(r[2] for r in done)
-        print(line + (f"  ERRORS {err}" if err else "") + (f"  [{len(done)}/5 seeds]" if len(done) < 5 else ""))
+        print(line + (f"  ERRORS {err}" if err else "") + (f"  [{len(done)}/{len(seeds)} seeds]" if len(done) < len(seeds) else ""))
         S[arm] = np.stack([r[0] for r in done])
-        if any(f"{base}_s{s}" in FALLBACK for s in SEEDS):
+        if any(f"{base}_s{s}" in FALLBACK for s in seeds):
             print(21 * chr(32) + f"* untagged evals (unaffected by {TAG})")
 
     rng = np.random.default_rng(0)
