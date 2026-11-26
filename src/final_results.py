@@ -42,6 +42,12 @@ ARMS = {  # selected configs (select_configs.py on val); jobs/final_seeds.py run
     "4 no route/goal": "step4_bccql3p10_a10_bw100_w256d4_nogoal",
     "2 (10 seeds)": ("step3_sbc_drop10_w256d4", range(10)),
     "ctl (10 seeds)": ("step3_sbcsw100_drop10_w256d4", range(10)),
+    # post-hoc diagnostics (validation2.py lr / bcloss): learning-rate swap, arm 2 with arm 4's BC term
+    "2 lr 3e-5": "step4_sbc_drop10_w256d4_lr3e5",
+    "3 lr 3e-5": "step4_hn1p10_m10_b001_w256d4_lr3e5",
+    "ctl lr 3e-5": "step4_sbcsw100_drop10_w256d4_lr3e5",
+    "4 w/o RL lr 1e-4": "step4_bccql3p10_a10_bw100_w256d4_norl_lr1e4",
+    "2 unweighted loss": "step4_sbc_drop10_w256d4_normloss",
 }
 SEEDS = range(5)
 COMPARE = [("2 strong BC", "1 BC"), ("3 hard negatives", "2 strong BC"), ("4 strong BC + CQL", "2 strong BC"),
@@ -53,7 +59,10 @@ COMPARE = [("2 strong BC", "1 BC"), ("3 hard negatives", "2 strong BC"), ("4 str
            ("4 without RL", "2 strong BC"), ("4 w/o RL no route", "4 no route"),
            ("3 no route (m10)", "2 no route"), ("4 no route", "3 no route (m10)"),
            ("3 no route/goal", "2 no route/goal"), ("3 no route/goal", "4 no route/goal"),
-           ("ctl (10 seeds)", "2 (10 seeds)")]
+           ("ctl (10 seeds)", "2 (10 seeds)"),
+           ("2 unweighted loss", "2 strong BC"), ("2 unweighted loss", "4 without RL"),
+           ("2 unweighted loss", "3 hard negatives"), ("2 unweighted loss", "4 strong BC + CQL"),
+           ("4 w/o RL lr 1e-4", "4 without RL"), ("2 lr 3e-5", "2 strong BC"), ("3 lr 3e-5", "3 hard negatives")]
 METRICS = ("collided", "off_road", "goal_completed")
 
 
