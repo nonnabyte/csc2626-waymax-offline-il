@@ -9,6 +9,9 @@ Stages (python jobs/validation2.py STAGE [--submit]; existing runs / outputs are
   last      model_last.pth instead of the best-val-loss checkpoint: arm 2 and control, 5 seeds, test
   robust    selection robustness: seeds 1, 2 of every arm 3 / arm 4 / control sweep config, on val
   idmcap    IDM vehicles that never get ahead of their logs: expert, tracker, all arms x 5 seeds, test
+  lr        why is arm 4 without RL (98.2) better than the steering control (95.0)? Their BC losses weight
+            steering ~alike; the trainers differ mainly in learning rate (3e-5 vs 1e-4). Swap it, 5 seeds, test:
+            control / arm 2 / arm 3 at 3e-5, arm 4 without RL at 1e-4
 """
 import json, os, sys
 
@@ -22,7 +25,7 @@ A1, A2, A3, A3OLD, A4, CTL = ("step2_bca_w256d4", "step3_sbc_drop10_w256d4", "st
 EGO = ["--ego_history", "mean"]
 
 
-def train(name, base, seed, extra=()):
+def train(name, base, seed, extra=(), lr=None):
     """Train `name` from base's seed-0 run_args (+ extra flags) unless it exists; returns a job id or None."""
     if os.path.exists(os.path.join(R, name, "model_last.pth")):
         return None
@@ -33,7 +36,7 @@ def train(name, base, seed, extra=()):
         if k in NOT_FLAGS or v is None or v is False:
             continue
         flags += [f"--{k}"] if v is True else [f"--{k}", str(v)]
-    return sbatch(["sbatch", "-J", name, "jobs/train.sbatch", a0["algo"], str(seed), str(a0["epochs"]), str(a0["lr"]),
+    return sbatch(["sbatch", "-J", name, "jobs/train.sbatch", a0["algo"], str(seed), str(a0["epochs"]), str(lr or a0["lr"]),
                    name] + flags + list(extra))
 
 
@@ -89,6 +92,12 @@ def main(stage):
         for base in (A1, A2, A3, A4, CTL):
             for s in range(5):
                 evaluate(f"{base}_s{s}", "test", "idmcap", cap + ([] if base == A1 else EGO))
+    elif stage == "lr":
+        for base, lr, tag, extra in ((CTL, 3e-5, "lr3e5", []), (A2, 3e-5, "lr3e5", []), (A3, 3e-5, "lr3e5", []),
+                                     (A4, 1e-4, "norl_lr1e4", ["--rl_weight", "0"])):
+            for s in range(5):
+                n = f"step4_{short(base)}_{tag}_s{s}"
+                evaluate(n, "test", "egomean", EGO, train(n, base, s, extra, lr=lr))
     else:
         raise SystemExit(__doc__)
 
