@@ -187,6 +187,9 @@ def train_bc(args, config, train, val, run_dir, writer):
             elif args.bc_loss == "normalized":
                 # arm 4's BC term (bccql.py, bc_weight 100): squared error in the actor's [-1, 1] action units
                 loss = 100.0 * (((predict(states) - action) / model.action_scale) ** 2).sum(-1).mean()
+            elif args.bc_loss == "unweighted":
+                # upstream loss without its action-rarity weights: squared error in physical units (m/s^2, rad)
+                loss = ((predict(states) - action) ** 2).sum(-1).mean()
             else:
                 loss = loss_fn(predict(states), action)
             if args.algo == "hn":
@@ -335,7 +338,7 @@ def main(args):
     train = PackedData(args.train_data or os.path.join(PACKED, f"{fmt}_train"))
     load_val = lambda: PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val"))
     if args.drop_route:
-        assert args.algo in ("sbc", "hn", "bccql"), "--drop_route: strong-BC-based arms only"
+        assert args.algo in ("sbc", "hn", "bccql"), "--drop_route: strong-BC-based arms only"  # incl. sbc --bc_loss
         train = drop_route(train, config)
         load_val = lambda: drop_route(PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val")), config)
         print("route input replaced by its training mean (train and val)", flush=True)
@@ -365,7 +368,7 @@ if __name__ == "__main__":
     p.add_argument("--depth", type=int, default=policy.BASE_DEPTH, help="bca/cql policy depth")
     p.add_argument("--ego_dropout", type=float, default=0.0, help="sbc/cql: P(drop ego accel/yaw rate)")
     p.add_argument("--steer_weight", type=float, default=1.0, help="sbc ablation: training weight of the steering squared error")
-    p.add_argument("--bc_loss", default="upstream", choices=["upstream", "normalized"],
+    p.add_argument("--bc_loss", default="upstream", choices=["upstream", "normalized", "unweighted"],
                    help="sbc ablation: training loss = arm 4's BC term (validation / checkpointing keep the upstream loss)")
     p.add_argument("--perturb_prob", type=float, default=0.0, help="sbc: P(perturb ego pose)")
     p.add_argument("--perturb_lat", type=float, default=1.0, help="sbc: max lateral offset (m)")
