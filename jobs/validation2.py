@@ -12,6 +12,7 @@ Stages (python jobs/validation2.py STAGE [--submit]; existing runs / outputs are
   lr        why is arm 4 without RL (98.2) better than the steering control (95.0)? Their BC losses weight
             steering ~alike; the trainers differ mainly in learning rate (3e-5 vs 1e-4). Swap it, 5 seeds, test:
             control / arm 2 / arm 3 at 3e-5, arm 4 without RL at 1e-4
+  hnnorm    hard negatives on the unweighted BC: 6 configs (margin x hinge weight) x 5 seeds, val + test
   bcloss2   that run under IDM / capped IDM and without the route; and arm 2 with the upstream loss minus
             its rarity weights (--bc_loss unweighted: physical units, so the upstream accel/steer balance)
   bcloss    arm 2 trained with arm 4's BC term (--bc_loss normalized) in the BC trainer, 5 seeds, test
@@ -105,6 +106,20 @@ def main(stage):
         for s in range(5):
             n = f"step4_{short(A2)}_normloss_s{s}"
             evaluate(n, "test", "egomean", EGO, train(n, A2, s, ["--bc_loss", "normalized"]))
+    elif stage == "hnnorm":
+        # hard negatives on the unweighted BC. The unweighted training loss is ~150x the weighted one at
+        # convergence (0.17 vs 0.001), so the hinge weights of the first sweep are scaled by 100. All 6 configs
+        # get 5 seeds and test evals up front (one submission); the config is selected on val (seed 0) only.
+        for m, mt in ((0.5, "05"), (1.0, "10")):
+            for b, bt in ((0.1, "01"), (0.3, "03"), (1.0, "10")):
+                for s in range(5):
+                    n = f"step4_hn1p10_m{mt}_nb{bt}_w256d4_normloss_s{s}"
+                    j = train(n, A3, s, ["--bc_loss", "normalized", "--hinge_margin", str(m), "--hinge_weight", str(b)])
+                    if s == 0:
+                        evaluate(n, "val", "egomean", EGO, j)
+                    evaluate(n, "test", "egomean", EGO, j)
+                    evaluate(n, "test", "idm", EGO + ["--sim_agents", "idm"], j)
+                    evaluate(n, "test", "idmcap", EGO + ["--sim_agents", "idm_capped"], j)
     elif stage == "bcloss2":
         for s in range(5):
             n = f"step4_{short(A2)}_normloss_s{s}"

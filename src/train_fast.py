@@ -161,7 +161,7 @@ def train_bc(args, config, train, val, run_dir, writer):
               f"mean {w_all.mean():.3f}, p5/p50/p95 {np.quantile(w_all.numpy(), [.05, .5, .95]).round(3).tolist()}, "
               f"at max {(w_all >= args.awr_max_weight).float().mean():.2%}", flush=True)
         adv = adv.to(device)
-    assert args.bc_loss == "upstream" or (args.algo == "sbc" and args.steer_weight == 1), "--bc_loss: sbc ablation only"
+    assert args.bc_loss == "upstream" or (args.algo in ("sbc", "hn") and args.steer_weight == 1), "--bc_loss: sbc / hn only"
     if args.steer_weight != 1:
         assert args.algo == "sbc", "--steer_weight: sbc ablation only"
         steer_w = torch.tensor([1.0, args.steer_weight], device=device)
