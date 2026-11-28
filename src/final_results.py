@@ -48,6 +48,10 @@ ARMS = {  # selected configs (select_configs.py on val); jobs/final_seeds.py run
     "ctl lr 3e-5": "step4_sbcsw100_drop10_w256d4_lr3e5",
     "4 w/o RL lr 1e-4": "step4_bccql3p10_a10_bw100_w256d4_norl_lr1e4",
     "2 unweighted loss": "step4_sbc_drop10_w256d4_normloss",
+    # final batch (validation2.py bcloss2 / hnnorm). hn config selected on val seed 0 (99.0, best of 6)
+    "2 unw. no route": "step4_sbc_drop10_w256d4_normloss_noroute",
+    "2 unw. phys units": "step4_sbc_drop10_w256d4_physloss",  # no rarity weights, original accel/steer balance
+    "3 hn on unweighted": "step4_hn1p10_m10_nb10_w256d4_normloss",
 }
 SEEDS = range(5)
 COMPARE = [("2 strong BC", "1 BC"), ("3 hard negatives", "2 strong BC"), ("4 strong BC + CQL", "2 strong BC"),
@@ -62,7 +66,10 @@ COMPARE = [("2 strong BC", "1 BC"), ("3 hard negatives", "2 strong BC"), ("4 str
            ("ctl (10 seeds)", "2 (10 seeds)"),
            ("2 unweighted loss", "2 strong BC"), ("2 unweighted loss", "4 without RL"),
            ("2 unweighted loss", "3 hard negatives"), ("2 unweighted loss", "4 strong BC + CQL"),
-           ("4 w/o RL lr 1e-4", "4 without RL"), ("2 lr 3e-5", "2 strong BC"), ("3 lr 3e-5", "3 hard negatives")]
+           ("4 w/o RL lr 1e-4", "4 without RL"), ("2 lr 3e-5", "2 strong BC"), ("3 lr 3e-5", "3 hard negatives"),
+           ("3 hn on unweighted", "2 unweighted loss"), ("2 unw. phys units", "2 strong BC"),
+           ("2 unweighted loss", "2 unw. phys units"), ("2 unw. no route", "2 no route"),
+           ("2 unw. no route", "4 no route")]
 METRICS = ("collided", "off_road", "goal_completed")
 
 
