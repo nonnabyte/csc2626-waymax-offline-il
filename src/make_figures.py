@@ -82,13 +82,13 @@ def fig_main():
     for yi, m in zip(y, means):
         a.text(m + 1.2, yi, f"{m:.1f}", va="center", color=INK)
     a.set_xlim(0, 112); a.set_xticks([0, 25, 50, 75, 100]); a.set_xlabel("Test success (%), mean of 5 seeds")
-    a.set_yticks(y); a.set_yticklabels([M[k][0] for k in order]); a.invert_yaxis(); a.tick_params(axis="y", length=0)
+    a.set_yticks(y); a.set_yticklabels([M[k][0] for k in order]); a.set_ylim(8.75, -1.6); a.tick_params(axis="y", length=0)
     a.xaxis.grid(True, color=GRID, lw=0.6); a.set_axisbelow(True)
-    for yy, t in ((0.85, "rarity-weighted loss, no ego history"), (4.45, "unweighted loss, no ego history")):
-        a.text(0, yy, t, color=MUTED, fontsize=7, style="italic", va="center")
-    for x, lab, ls in ((expert, f"expert {expert:.1f}", "-"), (tracker, f"route follower {tracker:.1f}", "--")):
-        b.axvline(x, color=MUTED, lw=0.9, ls=ls)
-        b.text(x, -0.75, lab, color=MUTED, fontsize=7, ha="right" if ls == "--" else "center", va="bottom")
+    for yy, t in ((0.82, "rarity-weighted loss, no ego history"), (4.42, "unweighted loss, no ego history")):
+        a.text(1.5, yy, t, color=MUTED, fontsize=7, style="italic", va="center")
+    for x, lab, ls, yy in ((expert, f"expert {expert:.1f}", "-", -1.25), (tracker, f"route follower, no learning {tracker:.1f}", "--", -0.7)):
+        b.plot([x, x], [yy + 0.2, 8.75], color=MUTED, lw=0.9, ls=ls, zorder=1)
+        b.text(x - 0.25, yy, lab, color=MUTED, fontsize=7, ha="right", va="center")
     for yi, k in zip(y, order):
         v = vals[k]
         shown = v[v >= 80]
@@ -103,7 +103,7 @@ def fig_main():
     save(fig, "fig_main")
 
 
-def grouped(ax, groups, series, values, colors, ylabel, ymax=108):
+def grouped(ax, groups, series, values, colors, ylabel, ymax=108, clear=None):
     """values[g][s] = array of seed values or None."""
     w = 0.8 / len(series)
     for j, (s, c) in enumerate(zip(series, colors)):
@@ -116,7 +116,11 @@ def grouped(ax, groups, series, values, colors, ylabel, ymax=108):
             ax.bar(x, v.mean(), width=w * 0.9, color=c, label=s if i == 0 else None)
             if len(v) > 1:
                 ax.errorbar(x, v.mean(), yerr=v.std(ddof=1), color=INK, lw=0.7, capsize=1.5)
-            ax.text(x, v.mean() + (v.std(ddof=1) if len(v) > 1 else 0) + 1.5, f"{v.mean():.0f}", ha="center", color=INK, fontsize=6.5)
+            ly = v.mean() + (v.std(ddof=1) if len(v) > 1 else 0) + 1.5
+            if clear is not None and clear - 6 < ly < clear + 1.5:  # keep the label off the reference line
+                ly = clear + 1.5
+            ax.text(x, ly, f"{v.mean():.0f}", ha="center", va="bottom", color=INK, fontsize=6.5, zorder=5,
+                    bbox=dict(facecolor="white", edgecolor="none", pad=0.6))
     ax.set_xticks(range(len(groups))); ax.set_xticklabels(groups); ax.tick_params(axis="x", length=0)
     ax.set_ylim(0, ymax); ax.set_yticks([0, 25, 50, 75, 100]); ax.set_ylabel(ylabel)
     ax.yaxis.grid(True, color=GRID, lw=0.6); ax.set_axisbelow(True)
@@ -131,9 +135,9 @@ def fig_route():
     vals = {g: {s: (seeds(b, "egomean") if b else None) for s, b in zip(series, bases)} for g, bases in R.items()}
     DATA["route"] = {g.replace("\n", " "): {s: (v.tolist() if v is not None else None) for s, v in d.items()} for g, d in vals.items()}
     fig, ax = plt.subplots(figsize=(3.5, 2.5))
-    grouped(ax, list(R), series, vals, [BLUE, ORANGE, AQUA], "Test success (%)")
     tr = succ("tracker_la0.5_g2.0_test_log")
-    ax.axhline(tr, color=MUTED, lw=0.9, ls="--"); ax.text(3.52, tr, "route\nfollower,\nno learning", color=MUTED, fontsize=6.5, ha="left", va="center")
+    grouped(ax, list(R), series, vals, [BLUE, ORANGE, AQUA], "Test success (%)", clear=tr)
+    ax.axhline(tr, color=MUTED, lw=0.9, ls="--", zorder=1); ax.text(3.52, tr, "route\nfollower,\nno learning", color=MUTED, fontsize=6.5, ha="left", va="center")
     ax.legend(ncol=3, loc="upper center", bbox_to_anchor=(0.5, 1.17), handlelength=1, columnspacing=1, fontsize=7)
     ax.tick_params(axis="x", labelsize=6.5)
     save(fig, "fig_route")
@@ -150,7 +154,7 @@ def fig_traffic():
     fig, ax = plt.subplots(figsize=(7.0, 2.4))
     grouped(ax, list(vals), series, vals, [BLUE, ORANGE, AQUA], "Test success (%)", ymax=112)
     ax.legend(ncol=3, loc="upper center", bbox_to_anchor=(0.5, 1.15), handlelength=1, fontsize=7)
-    ax.tick_params(axis="x", labelsize=7)
+    ax.tick_params(axis="x", labelsize=6.5)
     save(fig, "fig_traffic")
 
 
@@ -169,6 +173,9 @@ def fig_weights():
     fig, (a, b) = plt.subplots(1, 2, figsize=(7.0, 2.6), gridspec_kw={"width_ratios": [1.15, 1], "wspace": 0.32})
     # the bin edges have zero-width bins at the range joins (duplicate edges); index space keeps every bin visible
     cnt = np.zeros(w.shape); np.add.at(cnt, (ai, si), 1)
+    ka, ks = np.diff(ab) > 0, np.diff(sb) > 0
+    assert cnt[~ka].sum() == 0 and cnt[:, ~ks].sum() == 0
+    w, cnt, ab, sb = w[ka][:, ks], cnt[ka][:, ks], np.unique(ab), np.unique(sb)
     cmap = plt.get_cmap("Blues").copy(); cmap.set_bad("#efefef")
     im = a.imshow(np.ma.masked_where(cnt == 0, np.log10(w)).T, origin="lower", aspect="auto", cmap=cmap, extent=[0, w.shape[0], 0, w.shape[1]])
     xt = [int(np.argmin(np.abs(ab - v))) for v in (-5, -2, 0, 1.5, 4)]
@@ -213,8 +220,8 @@ def fig_quality():
     for yi, m in zip(y, jm):
         a.text(max(m, np.mean(ex) if ex else 0) + 0.15, yi, f"{m:.1f}", va="center", color=INK)
     if ex:
-        a.axvline(np.mean(ex), color=MUTED, lw=0.9); a.text(np.mean(ex) + 0.15, len(order) - 0.52, f"expert {np.mean(ex):.1f}", color=MUTED, fontsize=7, va="bottom")
-    a.set_yticks(y); a.set_yticklabels(labels); a.invert_yaxis(); a.tick_params(axis="y", length=0)
+        a.axvline(np.mean(ex), color=MUTED, lw=0.9); a.text(np.mean(ex) + 0.15, -0.68, f"expert {np.mean(ex):.1f}", color=MUTED, fontsize=7, va="center")
+    a.set_yticks(y); a.set_yticklabels(labels); a.set_ylim(len(order) - 0.5, -0.95); a.tick_params(axis="y", length=0)
     a.set_xlabel("Mean jerk (m/s³), lower is smoother"); a.xaxis.grid(True, color=GRID, lw=0.6); a.set_axisbelow(True); a.set_xlim(0, jm.max() * 1.15)
     modes, cols = ["collided", "off_road", "goal missed"], [BLUE, ORANGE, AQUA]
     sub = order
