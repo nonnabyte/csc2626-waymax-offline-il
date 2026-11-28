@@ -12,6 +12,7 @@ Stages (python jobs/validation2.py STAGE [--submit]; existing runs / outputs are
   lr        why is arm 4 without RL (98.2) better than the steering control (95.0)? Their BC losses weight
             steering ~alike; the trainers differ mainly in learning rate (3e-5 vs 1e-4). Swap it, 5 seeds, test:
             control / arm 2 / arm 3 at 3e-5, arm 4 without RL at 1e-4
+  close     closing the stated limits: fresh held-out split (test2), two more network sizes, AWR (arm 5)
   hnnorm    hard negatives on the unweighted BC: 6 configs (margin x hinge weight) x 5 seeds, val + test
   bcloss2   that run under IDM / capped IDM and without the route; and arm 2 with the upstream loss minus
             its rarity weights (--bc_loss unweighted: physical units, so the upstream accel/steer balance)
@@ -27,9 +28,11 @@ A1, A2, A3, A3OLD, A4, CTL = ("step2_bca_w256d4", "step3_sbc_drop10_w256d4", "st
                               "step3_hn1p10_m05_b001_w256d4", "step3_bccql3p10_a10_bw100_w256d4",
                               "step3_sbcsw100_drop10_w256d4")
 EGO = ["--ego_history", "mean"]
+SPLIT["test2"] = "../splits/test2.txt"
+UNW, UNW_HN, NORL = "step4_sbc_drop10_w256d4_normloss", "step4_hn1p10_m10_nb10_w256d4_normloss", "step4_bccql3p10_a10_bw100_w256d4_norl"
 
 
-def train(name, base, seed, extra=(), lr=None):
+def train(name, base, seed, extra=(), lr=None, algo=None):
     """Train `name` from base's seed-0 run_args (+ extra flags) unless it exists; returns a job id or None."""
     if os.path.exists(os.path.join(R, name, "model_last.pth")):
         return None
@@ -40,18 +43,18 @@ def train(name, base, seed, extra=(), lr=None):
         if k in NOT_FLAGS or v is None or v is False:
             continue
         flags += [f"--{k}"] if v is True else [f"--{k}", str(v)]
-    return sbatch(["sbatch", "-J", name, "jobs/train.sbatch", a0["algo"], str(seed), str(a0["epochs"]), str(lr or a0["lr"]),
+    return sbatch(["sbatch", "-J", name, "jobs/train.sbatch", algo or a0["algo"], str(seed), str(a0["epochs"]), str(lr or a0["lr"]),
                    name] + flags + list(extra))
 
 
-def evaluate(run, split, tag, extra=(), dep=None, ckpt="model.pth"):
+def evaluate(run, split, tag, extra=(), dep=None, ckpt="model.pth", wd=("256", "4")):
     out = os.path.join(O, f"{run}_{split}_{tag}.json")
     if os.path.exists(out):
         return
     d = os.path.join(R, run)
     sbatch(["sbatch", "-J", f"ev_{run}_{split}_{tag}"] + ([f"--dependency=afterok:{dep}"] if dep else [])
            + ["jobs/eval.sbatch", "cql", os.path.join(d, ckpt), out, "--scenario_list", SPLIT[split], "--state_stats",
-              os.path.join(d, "state_stats_structured.pt"), "--width", "256", "--depth", "4"] + list(extra))
+              os.path.join(d, "state_stats_structured.pt"), "--width", wd[0], "--depth", wd[1]] + list(extra))
 
 
 def main(stage):
@@ -106,6 +109,31 @@ def main(stage):
         for s in range(5):
             n = f"step4_{short(A2)}_normloss_s{s}"
             evaluate(n, "test", "egomean", EGO, train(n, A2, s, ["--bc_loss", "normalized"]))
+    elif stage == "close":
+        # (a) fresh held-out split test2 (make_splits.py): every reported method, 5 seeds, evaluation only
+        V.evaluate("expert", "test2", "log", [], model_type="expert")
+        V.evaluate("tracker_la0.5_g2.0", "test2", "log", ["--pp_lookahead", "0.5", "--pp_accel_gain", "2.0"], model_type="tracker")
+        for base in (A1, A2, CTL, A3, A4, NORL, UNW, UNW_HN):
+            for s in range(5):
+                evaluate(f"{base}_s{s}", "test2", "egomean", [] if base == A1 else EGO)
+        # (b) network size: weighted and unweighted BC at 256x2 and 512x4 (256x4 is the main size)
+        for w, d in (("256", "2"), ("512", "4")):
+            for tag, extra in (("", []), ("_normloss", ["--bc_loss", "normalized"])):
+                for s in range(5):
+                    n = f"step5_sbc_drop10_w{w}d{d}{tag}_s{s}"
+                    j = train(n, A2, s, extra + ["--width", w, "--depth", d])
+                    for split in ("test", "test2"):
+                        evaluate(n, split, "egomean", EGO, j, wd=(w, d))
+        # (c) arm 5, AWR on the unweighted BC: the planned 6-temperature sweep, all 5 seeds up front,
+        #     config selected on val (seed 0) only
+        for tau, tt in ((0.25, "025"), (0.5, "05"), (1, "1"), (2, "2"), (4, "4"), (8, "8")):
+            for s in range(5):
+                n = f"step5_awr_t{tt}_w256d4_normloss_s{s}"
+                j = train(n, A2, s, ["--bc_loss", "normalized", "--awr_tau", str(tau), "--awr_max_weight", "20"], algo="awr")
+                if s == 0:
+                    evaluate(n, "val", "egomean", EGO, j)
+                for split in ("test", "test2"):
+                    evaluate(n, split, "egomean", EGO, j)
     elif stage == "hnnorm":
         # hard negatives on the unweighted BC. The unweighted training loss is ~150x the weighted one at
         # convergence (0.17 vs 0.001), so the hinge weights of the first sweep are scaled by 100. All 6 configs

@@ -4,6 +4,8 @@ WOMD's own test split has no future trajectories, so it cannot be replayed close
 We therefore carve two disjoint sets out of the 44,097 validation scenarios:
   test (1,000): final numbers only; never used for training or model selection.
   val  (2,000): validation loss, checkpoint selection and hyperparameter sweeps.
+  test2 (1,000): second held-out set, drawn after all experiments were fixed (the next 1,000 of the
+               same permutation, so test and val are unchanged); confirmation numbers only.
 Training uses the WOMD training split only.
 
 Writes splits/test.txt and splits/val.txt (sorted scenario ids). Run once; the lists are
@@ -15,7 +17,7 @@ import glob, os
 import numpy as np
 
 SEED = 2626
-SIZES = {"test": 1000, "val": 2000}
+SIZES = {"test": 1000, "val": 2000, "test2": 1000}
 
 src = os.path.expanduser("~/WaymoOfflineAgent/data/processed_validation")
 out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "splits")

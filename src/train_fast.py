@@ -161,7 +161,7 @@ def train_bc(args, config, train, val, run_dir, writer):
               f"mean {w_all.mean():.3f}, p5/p50/p95 {np.quantile(w_all.numpy(), [.05, .5, .95]).round(3).tolist()}, "
               f"at max {(w_all >= args.awr_max_weight).float().mean():.2%}", flush=True)
         adv = adv.to(device)
-    assert args.bc_loss == "upstream" or (args.algo in ("sbc", "hn") and args.steer_weight == 1), "--bc_loss: sbc / hn only"
+    assert args.bc_loss == "upstream" or (args.algo in ("sbc", "hn", "awr") and args.steer_weight == 1), "--bc_loss: sbc / hn / awr only"
     if args.steer_weight != 1:
         assert args.algo == "sbc", "--steer_weight: sbc ablation only"
         steer_w = torch.tensor([1.0, args.steer_weight], device=device)
@@ -181,7 +181,11 @@ def train_bc(args, config, train, val, run_dir, writer):
             states, action = augment(train.states(b, device), train.get("action", b, device))
             if args.algo == "awr":
                 w = awr.awr_weights(adv[torch.from_numpy(b).to(device)], adv_std, args.awr_tau, args.awr_max_weight)
-                loss = (w * awr.per_sample_weighted_mse(loss_fn, predict(states), action)).mean()
+                if args.bc_loss == "normalized":  # AWR weights on the unweighted BC term (same form as below)
+                    loss = (w * 100.0 * (((predict(states) - action) / model.action_scale) ** 2).sum(-1)).mean()
+                else:
+                    assert args.bc_loss == "upstream"
+                    loss = (w * awr.per_sample_weighted_mse(loss_fn, predict(states), action)).mean()
             elif args.steer_weight != 1:
                 loss = awr.per_sample_weighted_mse(loss_fn, predict(states), action, steer_w).mean()
             elif args.bc_loss == "normalized":

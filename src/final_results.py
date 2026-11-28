@@ -8,7 +8,7 @@ Comparisons A - B (difference of seed-mean success):
   bootstrap  95% percentile interval resampling seeds within each arm and test scenarios
              jointly for both arms (paired over scenarios), 10000 draws
 
-Usage: python final_results.py [EVAL_DIR] [TAG]
+Usage: python final_results.py [EVAL_DIR] [TAG] [SPLIT]   (SPLIT test (default) or test2)
   TAG (e.g. egomean, idm) reads RUN_test_TAG.json; runs without that file (arm 1 for egomean:
   no ego dropout, so its evaluation is unchanged) fall back to RUN_test.json and are marked *.
 """
@@ -19,8 +19,9 @@ from scipy import stats
 
 D = sys.argv[1] if len(sys.argv) > 1 else "/w/20262/mnonna/outputs/eval"
 TAG = sys.argv[2] if len(sys.argv) > 2 else None
+NAME = sys.argv[3] if len(sys.argv) > 3 else "test"  # split: test, or test2 (second held-out set)
 FALLBACK = set()
-SPLIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "splits", "test.txt")
+SPLIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "splits", NAME + ".txt")
 ARMS = {  # selected configs (select_configs.py on val); jobs/final_seeds.py runs them
     "1 BC": "step2_bca_w256d4",
     "2 strong BC": "step3_sbc_drop10_w256d4",
@@ -52,6 +53,9 @@ ARMS = {  # selected configs (select_configs.py on val); jobs/final_seeds.py run
     "2 unw. no route": "step4_sbc_drop10_w256d4_normloss_noroute",
     "2 unw. phys units": "step4_sbc_drop10_w256d4_physloss",  # no rarity weights, original accel/steer balance
     "3 hn on unweighted": "step4_hn1p10_m10_nb10_w256d4_normloss",
+    # closing the limits (validation2.py close): other network sizes
+    "2 weighted 256x2": "step5_sbc_drop10_w256d2", "2 unweighted 256x2": "step5_sbc_drop10_w256d2_normloss",
+    "2 weighted 512x4": "step5_sbc_drop10_w512d4", "2 unweighted 512x4": "step5_sbc_drop10_w512d4_normloss",
 }
 SEEDS = range(5)
 COMPARE = [("2 strong BC", "1 BC"), ("3 hard negatives", "2 strong BC"), ("4 strong BC + CQL", "2 strong BC"),
@@ -69,14 +73,15 @@ COMPARE = [("2 strong BC", "1 BC"), ("3 hard negatives", "2 strong BC"), ("4 str
            ("4 w/o RL lr 1e-4", "4 without RL"), ("2 lr 3e-5", "2 strong BC"), ("3 lr 3e-5", "3 hard negatives"),
            ("3 hn on unweighted", "2 unweighted loss"), ("2 unw. phys units", "2 strong BC"),
            ("2 unweighted loss", "2 unw. phys units"), ("2 unw. no route", "2 no route"),
-           ("2 unw. no route", "4 no route")]
+           ("2 unw. no route", "4 no route"),
+           ("2 unweighted 256x2", "2 weighted 256x2"), ("2 unweighted 512x4", "2 weighted 512x4")]
 METRICS = ("collided", "off_road", "goal_completed")
 
 
 def load(run, ids):
-    path = os.path.join(D, f"{run}_test.json")
+    path = os.path.join(D, f"{run}_{NAME}.json")
     if TAG:
-        tagged = os.path.join(D, f"{run}_test_{TAG}.json")
+        tagged = os.path.join(D, f"{run}_{NAME}_{TAG}.json")
         if os.path.exists(tagged):
             path = tagged
         elif TAG == "egomean" and os.path.exists(path):
