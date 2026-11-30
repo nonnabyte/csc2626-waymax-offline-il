@@ -56,6 +56,8 @@ ARMS = {  # selected configs (select_configs.py on val); jobs/final_seeds.py run
     # closing the limits (validation2.py close): other network sizes
     "2 weighted 256x2": "step5_sbc_drop10_w256d2", "2 unweighted 256x2": "step5_sbc_drop10_w256d2_normloss",
     "2 weighted 512x4": "step5_sbc_drop10_w512d4", "2 unweighted 512x4": "step5_sbc_drop10_w512d4_normloss",
+    # arm 5, AWR on the unweighted BC; temperature 0.25 selected on val seed 0 (98.6, best of 6)
+    "5 AWR on unweighted": "step5_awr_t025_w256d4_normloss",
 }
 SEEDS = range(5)
 COMPARE = [("2 strong BC", "1 BC"), ("3 hard negatives", "2 strong BC"), ("4 strong BC + CQL", "2 strong BC"),
@@ -74,7 +76,8 @@ COMPARE = [("2 strong BC", "1 BC"), ("3 hard negatives", "2 strong BC"), ("4 str
            ("3 hn on unweighted", "2 unweighted loss"), ("2 unw. phys units", "2 strong BC"),
            ("2 unweighted loss", "2 unw. phys units"), ("2 unw. no route", "2 no route"),
            ("2 unw. no route", "4 no route"),
-           ("2 unweighted 256x2", "2 weighted 256x2"), ("2 unweighted 512x4", "2 weighted 512x4")]
+           ("2 unweighted 256x2", "2 weighted 256x2"), ("2 unweighted 512x4", "2 weighted 512x4"),
+           ("5 AWR on unweighted", "2 unweighted loss")]
 METRICS = ("collided", "off_road", "goal_completed")
 
 
