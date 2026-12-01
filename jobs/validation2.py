@@ -30,7 +30,7 @@ A1, A2, A3, A3OLD, A4, CTL = ("step2_bca_w256d4", "step3_sbc_drop10_w256d4", "st
                               "step3_sbcsw100_drop10_w256d4")
 EGO = ["--ego_history", "mean"]
 SPLIT["test2"] = "../splits/test2.txt"
-SPATIAL_SEEDS = (0,)  # pilot; widen to range(5) only after the seed-0 results are checked
+SPATIAL_SEEDS = range(5)  # seed 0 pilot checked 2026-12-01; seeds 1-4 added
 UNW, UNW_HN, NORL = "step4_sbc_drop10_w256d4_normloss", "step4_hn1p10_m10_nb10_w256d4_normloss", "step4_bccql3p10_a10_bw100_w256d4_norl"
 
 
