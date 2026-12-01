@@ -1,0 +1,84 @@
+"""Path-only route results (validation2.py spatial): 5 seeds per method, test and test2.
+
+Metrics per rollout (no evaluation errors expected; an error counts as a failure):
+  arrival  no collision, no off-road, and route_progress >= 0.9 (progress along the logged path,
+           EasyChauffeur-style); when the logged path is under 1 m (near-stationary human,
+           route_progress None) the old goal criterion (within 3 m of the logged end) is used.
+  success  the original criterion: goal reached (within 3 m of the logged end), no collision, no off-road.
+Comparisons: Welch t-test over seed means, and a seed x scenario bootstrap (10000 draws, paired
+over scenarios) as in final_results.py.
+
+Usage: python spatial_results.py [EVAL_DIR]
+"""
+import json, os, sys
+
+import numpy as np
+from scipy import stats
+
+D = sys.argv[1] if len(sys.argv) > 1 else "/w/20262/mnonna/outputs/eval"
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+ARMS = {
+    "BC with ego history": "step6_bca_w256d4_spatial",
+    "BC (weighted loss)": "step6_sbc_drop10_w256d4_spatial",
+    "+ hard negatives (weighted)": "step6_hn1p10_m10_b001_w256d4_spatial",
+    "BC (unweighted loss)": "step6_sbc_drop10_w256d4_normloss_spatial",
+    "+ hard negatives (unweighted)": "step6_hn1p10_m10_nb10_w256d4_normloss_spatial",
+    "+ AWR (unweighted)": "step6_awr_t025_w256d4_normloss_spatial",
+    "BC + CQL": "step6_bccql3p10_a10_bw100_w256d4_spatial",
+}
+COMPARE = [("BC (weighted loss)", "BC with ego history"), ("BC (unweighted loss)", "BC (weighted loss)"),
+           ("+ hard negatives (weighted)", "BC (weighted loss)"), ("+ hard negatives (unweighted)", "BC (unweighted loss)"),
+           ("+ AWR (unweighted)", "BC (unweighted loss)"), ("BC + CQL", "BC (unweighted loss)")]
+
+
+def outcome(r, metric):
+    if "error" in r or r["collided"] or r["off_road"]:
+        return False
+    if metric == "success" or r.get("route_progress") is None:
+        return bool(r["goal_completed"])
+    return r["route_progress"] >= 0.9
+
+
+def load(path, ids, metric):
+    rows = {r["scenario_id"]: r for r in json.load(open(path))["per_scenario_results"]}
+    assert set(rows) == set(ids), path
+    return np.array([outcome(rows[i], metric) for i in ids], float), rows
+
+
+def main():
+    rng = np.random.default_rng(0)
+    for split in ("test", "test2"):
+        ids = open(os.path.join(ROOT, "splits", f"{split}.txt")).read().split()
+        for metric in ("arrival", "success"):
+            print(f"\n=== {split}, {metric} (%) ===")
+            ex, _ = load(os.path.join(D, f"expert_{split}_spatial.json"), ids, metric)
+            print(f"{'expert':32s} {100 * ex.mean():5.1f}")
+            M = {}
+            for arm, base in ARMS.items():
+                runs = [load(os.path.join(D, f"{base}_s{s}_{split}_spatial.json"), ids, metric) for s in range(5)]
+                S = np.stack([r[0] for r in runs]); M[arm] = S
+                v = 100 * S.mean(1)
+                h = stats.t.ppf(0.975, 4) * v.std(ddof=1) / np.sqrt(5)
+                extra = ""
+                if metric == "arrival":
+                    col = np.mean([np.mean([rr["collided"] for rr in r[1].values()]) for r in runs]) * 100
+                    off = np.mean([np.mean([rr["off_road"] for rr in r[1].values()]) for r in runs]) * 100
+                    jerk = np.mean([np.mean([rr["jerk"] for rr in r[1].values() if rr.get("jerk") is not None]) for r in runs])
+                    extra = f"  collided {col:4.1f}  off-road {off:4.1f}  jerk {jerk:5.2f}"
+                print(f"{arm:32s} seeds " + " ".join(f"{x:5.1f}" for x in v) + f"  mean {v.mean():5.1f} sd {v.std(ddof=1):4.2f} (±{h:.1f}){extra}")
+            W = rng.multinomial(len(ids), np.full(len(ids), 1 / len(ids)), size=10000).T / len(ids)
+            print("comparison (A - B)                                          diff   welch p   bootstrap 95% CI")
+            for a, b in COMPARE:
+                sa, sb = 100 * M[a].mean(1), 100 * M[b].mean(1)
+                p = stats.ttest_ind(sa, sb, equal_var=False).pvalue
+                boot = []
+                for S in (M[a], M[b]):
+                    per = 100 * S @ W
+                    pick = rng.integers(len(S), size=(10000, len(S)))
+                    boot.append(per[pick, np.arange(10000)[:, None]].mean(1))
+                lo, hi = np.percentile(boot[0] - boot[1], [2.5, 97.5])
+                print(f"  {a:30s} - {b:24s} {sa.mean() - sb.mean():+5.1f}   {p:7.4f}   [{lo:+5.1f}, {hi:+5.1f}]")
+
+
+if __name__ == "__main__":
+    main()
