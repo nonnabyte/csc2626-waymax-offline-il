@@ -13,12 +13,13 @@ Stages (python jobs/validation2.py STAGE [--submit]; existing runs / outputs are
             steering ~alike; the trainers differ mainly in learning rate (3e-5 vs 1e-4). Swap it, 5 seeds, test:
             control / arm 2 / arm 3 at 3e-5, arm 4 without RL at 1e-4
   close     closing the stated limits: fresh held-out split (test2), two more network sizes, AWR (arm 5)
+  spatial   timing-free route input + no goal features: all arms, SPATIAL_SEEDS, test and test2
   hnnorm    hard negatives on the unweighted BC: 6 configs (margin x hinge weight) x 5 seeds, val + test
   bcloss2   that run under IDM / capped IDM and without the route; and arm 2 with the upstream loss minus
             its rarity weights (--bc_loss unweighted: physical units, so the upstream accel/steer balance)
   bcloss    arm 2 trained with arm 4's BC term (--bc_loss normalized) in the BC trainer, 5 seeds, test
 """
-import json, os, sys
+import json, os, re, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import validation as V
@@ -29,10 +30,11 @@ A1, A2, A3, A3OLD, A4, CTL = ("step2_bca_w256d4", "step3_sbc_drop10_w256d4", "st
                               "step3_sbcsw100_drop10_w256d4")
 EGO = ["--ego_history", "mean"]
 SPLIT["test2"] = "../splits/test2.txt"
+SPATIAL_SEEDS = (0,)  # pilot; widen to range(5) only after the seed-0 results are checked
 UNW, UNW_HN, NORL = "step4_sbc_drop10_w256d4_normloss", "step4_hn1p10_m10_nb10_w256d4_normloss", "step4_bccql3p10_a10_bw100_w256d4_norl"
 
 
-def train(name, base, seed, extra=(), lr=None, algo=None):
+def train(name, base, seed, extra=(), lr=None, algo=None, dep=None):
     """Train `name` from base's seed-0 run_args (+ extra flags) unless it exists; returns a job id or None."""
     if os.path.exists(os.path.join(R, name, "model_last.pth")):
         return None
@@ -43,7 +45,7 @@ def train(name, base, seed, extra=(), lr=None, algo=None):
         if k in NOT_FLAGS or v is None or v is False:
             continue
         flags += [f"--{k}"] if v is True else [f"--{k}", str(v)]
-    return sbatch(["sbatch", "-J", name, "jobs/train.sbatch", algo or a0["algo"], str(seed), str(a0["epochs"]), str(lr or a0["lr"]),
+    return sbatch(["sbatch", "-J", name] + ([f"--dependency=afterok:{dep}"] if dep else []) + ["jobs/train.sbatch", algo or a0["algo"], str(seed), str(a0["epochs"]), str(lr or a0["lr"]),
                    name] + flags + list(extra))
 
 
@@ -109,6 +111,27 @@ def main(stage):
         for s in range(5):
             n = f"step4_{short(A2)}_normloss_s{s}"
             evaluate(n, "test", "egomean", EGO, train(n, A2, s, ["--bc_loss", "normalized"]))
+    elif stage == "spatial":
+        # timing-free route (spatial_route.py) and no goal features; seed 0 pilot first (SPATIAL_SEEDS).
+        # Configs as selected before (no new sweep). Needs pack_spatial_route.py done for train and val.
+        DSP = "/w/20262/mnonna/ckpt/derived_spatial"
+        VDIR = DSP + "/value_w256d4"
+        assert os.path.exists(DSP + "/state_stats_structured.pt"), "run pack_spatial_route.py --split train --stats_out first"
+        sp = ["--route_input", "spatial", "--drop_goal", "--derived", DSP]
+        vjob = None
+        if not os.path.exists(VDIR + "/advantages.npy"):
+            vjob = sbatch(["sbatch", "-J", "value_spatial", "jobs/value.sbatch", VDIR, "--derived", DSP,
+                           "--route_input", "spatial", "--drop_goal"])
+        AWR = "step5_awr_t025_w256d4_normloss"
+        for base in (A1, A2, A3, A4, UNW, UNW_HN, AWR):
+            for s in SPATIAL_SEEDS:
+                n = f"step6_{re.sub(r'^step[0-9]_', '', base)}_spatial_s{s}"
+                is_awr = base == AWR
+                j = train(n, base, s, sp + (["--advantages", VDIR] if is_awr else []), dep=vjob if is_awr else None)
+                for split in ("test", "test2"):
+                    evaluate(n, split, "spatial", ([] if base == A1 else EGO) + ["--route", "spatial", "--goal", "mean"], j)
+        for split in ("test", "test2"):
+            V.evaluate("expert", split, "spatial", [], model_type="expert")
     elif stage == "close":
         # (a) fresh held-out split test2 (make_splits.py): every reported method, 5 seeds, evaluation only
         V.evaluate("expert", "test2", "log", [], model_type="expert")

@@ -54,6 +54,7 @@ from src.stage_2_7_transformer_bc.networks import TransformerBCModel
 from waymax import agents, datatypes, dynamics
 from waymax.dynamics import abstract_dynamics
 from fast_features import FastFeaturizer
+import spatial_route
 import policy
 
 # Feature variant per model type: the Transformer BC (bct) was trained on stage 2.6 features.
@@ -65,6 +66,7 @@ EXPERT = None
 # --ego_history mean: raw ego vector whose accel / yaw_rate entries replace the real ones.
 EGO_MEAN = None
 ROUTE_MEAN = None  # --route mean: training-mean route replacing the logged future waypoints
+ROUTE_MODE = "log"  # --route spatial: timing-free route (spatial_route.py) computed by FastFeaturizer
 GOAL_MEAN = None  # --goal mean: training mean of rules[0:3]
 SIM_AGENTS = "log"
 TRACKER = None  # (lookahead s, accel gain) for --model_type tracker
@@ -131,7 +133,12 @@ def driving_metrics(state, sdc, actions, first_step):
     sim_len = path(np.asarray(sim.xy[sdc, steps]), np.asarray(sim.valid[sdc, steps]))
     log_len = path(np.asarray(log.xy[sdc, steps]), np.asarray(log.valid[sdc, steps]))
     a = np.asarray(actions, dtype=np.float64)
+    # progress along the logged path (projection of the final position; EasyChauffeur-style arrival)
+    lv = np.asarray(log.valid[sdc, steps])
+    fin = np.asarray(sim.xy[sdc, -1]) if bool(sim.valid[sdc, -1]) else None
+    rp = None if fin is None or lv.sum() < 2 else spatial_route.route_progress(np.asarray(log.xy[sdc, steps])[lv], fin)
     return {'ade': float(d[valid].mean()) if valid.any() else None,
+            'route_progress': rp,
             'fde': float(d[valid][-1]) if valid.any() else None,
             'progress': sim_len / log_len if log_len > 1.0 else None,
             'jerk': float(np.abs(np.diff(a[:, 0])).mean() / 0.1),
@@ -141,7 +148,7 @@ def driving_metrics(state, sdc, actions, first_step):
 def run_single_rollout(env, initial_state, model, model_type, config, map_data_dict):
     """Upstream run_single_rollout with FastFeaturizer in place of state_to_feature_dict."""
     current_state = env.reset(initial_state)
-    featurize = FastFeaturizer(current_state, map_data_dict, config, variant=FEATURE_VARIANT)
+    featurize = FastFeaturizer(current_state, map_data_dict, config, variant=FEATURE_VARIANT, route_mode=ROUTE_MODE)
     sdc_index = featurize.sdc
     first_step = int(current_state.timestep)
     jit_step = jax.jit(env.step)
@@ -215,8 +222,9 @@ if __name__ == "__main__":
     parser.add_argument('--depth', type=int, default=policy.BASE_DEPTH, help="cql: actor depth (policy.py)")
     parser.add_argument('--ego_history', choices=['real', 'mean'], default='real',
                         help="cql: 'mean' feeds ego accel / yaw_rate as their training mean (--ego_dropout 1.0 runs)")
-    parser.add_argument('--route', choices=['log', 'mean'], default='log',
-                        help="cql: 'mean' feeds the route as its training mean (--drop_route runs)")
+    parser.add_argument('--route', choices=['log', 'mean', 'spatial'], default='log',
+                        help="cql: 'mean' feeds the route as its training mean (--drop_route runs); "
+                             "'spatial' the timing-free route (--route_input spatial runs)")
     parser.add_argument('--sim_agents', choices=['log', 'idm', 'idm_capped'], default='log',
                         help="other vehicles: log replay, IDM, or IDM never ahead of the log")
     parser.add_argument('--goal', choices=['log', 'mean'], default='log',
@@ -227,7 +235,7 @@ if __name__ == "__main__":
     assert args.model_type in ('expert', 'tracker') or args.checkpoint_path, "--checkpoint_path is required"
     assert args.ego_history == 'real' or args.model_type == 'cql', "--ego_history mean: cql checkpoints only"
     assert args.route == 'log' or args.model_type == 'cql', "--route mean: cql checkpoints only"
-    assert args.goal == 'log' or args.route == 'mean', "--goal mean: with --route mean only"
+    assert args.goal == 'log' or args.route in ('mean', 'spatial'), "--goal mean: with --route mean / spatial only"
     SIM_AGENTS = args.sim_agents
     print(f"sim agents: {SIM_AGENTS}, ego history: {args.ego_history}")
     # cql checkpoints (CQL and bca runs) hold a policy.py actor; upstream main() builds CQL_Actor(config)
@@ -244,6 +252,11 @@ if __name__ == "__main__":
         if args.ego_history == 'mean':
             EGO_MEAN = stats['mean']['ego'].cpu().numpy().astype(np.float32)
             print(f"ego accel / yaw_rate fed as training mean {EGO_MEAN[1:].tolist()}")
+        assert (stats.get('route_input', 'log') == 'spatial') == (args.route == 'spatial'), \
+            f"--route {args.route} with stats for route_input {stats.get('route_input', 'log')}"
+        if args.route == 'spatial':
+            ROUTE_MODE = 'spatial'
+            print("route: timing-free (spatial_route.py)")
         if args.route == 'mean':
             ROUTE_MEAN = stats['mean']['route'].cpu().numpy().astype(np.float32)
         if args.goal == 'mean':

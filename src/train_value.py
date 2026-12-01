@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 sys.argv, ARGV = sys.argv[:1], sys.argv[1:]
-from train_fast import PackedData, PACKED, TrainingConfig, batches, state_normalizer
+from train_fast import PackedData, PACKED, TrainingConfig, batches, state_normalizer, spatial_route_field, drop_goal
 import awr
 
 
@@ -39,6 +39,14 @@ def main(args):
     norm = state_normalizer(config, device)
     train = PackedData(os.path.join(PACKED, "cql_train"))
     val = PackedData(os.path.join(PACKED, "cql_val"))
+    route_input = torch.load(config.state_stats_structured_path, weights_only=True).get("route_input", "log")
+    assert route_input == args.route_input, f"--route_input {args.route_input} but --derived stats are for {route_input}"
+    if args.route_input == "spatial":
+        train, val = spatial_route_field(train), spatial_route_field(val)
+        print("route input: timing-free (route_spatial.bin)", flush=True)
+    if args.drop_goal:
+        train, val = drop_goal(train, config), drop_goal(val, config)
+        print("goal features (rules[0:3]) replaced by their training mean", flush=True)
     for d in (train, val):
         assert (np.diff(d.offsets) == awr.N_STEPS).all() and (d.timestep.reshape(-1, awr.N_STEPS) == np.arange(awr.N_STEPS)).all()
     g_train = awr.returns_to_go(train.fields["reward"], config.gamma)
@@ -93,4 +101,6 @@ if __name__ == "__main__":
     p.add_argument("--depth", type=int, default=4)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--derived", default="/w/20262/mnonna/ckpt/derived")
+    p.add_argument("--route_input", default="log", choices=["log", "spatial"])
+    p.add_argument("--drop_goal", action="store_true")
     main(p.parse_args(ARGV))

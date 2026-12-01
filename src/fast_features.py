@@ -19,19 +19,26 @@ Variants (each checked against the data the policy was trained on, test_features
 import jax
 import numpy as np
 
+import spatial_route
+
 from src.shared.utils import normalize_angle
 
 
 class FastFeaturizer:
-    def __init__(self, initial_state, map_data_dict, config, variant="unified"):
+    def __init__(self, initial_state, map_data_dict, config, variant="unified", route_mode="log"):
         assert variant in ("unified", "unified_upstream", "stage26"), variant
+        assert route_mode in ("log", "spatial") and (route_mode == "log" or variant == "unified"), route_mode
         self.variant = variant
+        self.route_mode = route_mode  # spatial: timing-free route (spatial_route.py)
         self.skip_sdc_agent = variant == "unified"
         self.config = config
         self.map_data_dict = map_data_dict
         self.sdc = int(np.argmax(np.asarray(initial_state.object_metadata.is_sdc)))
         self.object_types = np.asarray(initial_state.object_metadata.object_types)
         self.log_xy = np.asarray(initial_state.log_trajectory.xy[self.sdc])
+        self.route_path, self.route_end_yaw = spatial_route.logged_path(
+            self.log_xy, np.asarray(initial_state.log_trajectory.valid[self.sdc]),
+            np.asarray(initial_state.log_trajectory.yaw[self.sdc]))
         tl = initial_state.log_traffic_light
         self.tl_lane_ids = None if tl is None else np.asarray(tl.lane_ids)
         self.tl_state = None if tl is None else np.asarray(tl.state)
@@ -140,8 +147,11 @@ class FastFeaturizer:
         dir_norm = np.linalg.norm(dir_to_goal_ego)
         if dir_norm > 1e-4:
             dir_to_goal_ego /= dir_norm
-        future = self.log_xy[np.clip(np.arange(ts + 5, ts + 51, 5), 0, 90)]
-        route = np.dot(rot_matrix, (future - ego_pos).T).T
+        if self.route_mode == "spatial":
+            route = spatial_route.route_points(self.route_path, self.route_end_yaw, ego_pos, rot_matrix)
+        else:
+            future = self.log_xy[np.clip(np.arange(ts + 5, ts + 51, 5), 0, 90)]
+            route = np.dot(rot_matrix, (future - ego_pos).T).T
 
         lane_id = self._current_lane_id(ego_pos, ego_heading)
         tl_state_enum = 0

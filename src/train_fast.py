@@ -69,6 +69,7 @@ class PackedData:
     """All samples of one packed format/split, held in (CPU) memory as torch tensors."""
 
     def __init__(self, path):
+        self.path = path
         meta = json.load(open(os.path.join(path, "meta.json")))
         self.n = meta["n_samples"]
         self.fields = {}
@@ -317,6 +318,14 @@ def drop_route(data, config):
     return data
 
 
+def spatial_route_field(data):
+    """route <- route_spatial.bin (pack_spatial_route.py): the timing-free route, same sample order."""
+    a = np.fromfile(os.path.join(data.path, "route_spatial.bin"), np.float32)
+    assert a.size == data.n * 20, f"route_spatial.bin: {a.size} values for {data.n} samples"
+    data.fields["route"] = torch.from_numpy(a.reshape(data.n, 10, 2))
+    return data
+
+
 def drop_goal(data, config):
     """rules[0:3] = [dist_to_goal, goal_dir_x, goal_dir_y] (to the logged final position) -> training mean."""
     mean = torch.load(config.state_stats_structured_path, weights_only=True)["mean"]["rules"]
@@ -339,18 +348,28 @@ def main(args):
         json.dump({**vars(args), "commit": commit, "config": str(config)}, f, indent=2)
     writer = SummaryWriter(os.path.join(args.run_dir, "tb"))
     fmt = FORMAT[args.algo]
-    train = PackedData(args.train_data or os.path.join(PACKED, f"{fmt}_train"))
-    load_val = lambda: PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val"))
+    prep = []
+    route_input = torch.load(config.state_stats_structured_path, weights_only=True).get("route_input", "log")
+    assert route_input == args.route_input, f"--route_input {args.route_input} but --derived stats are for {route_input}"
+    if args.route_input == "spatial":
+        assert fmt == "cql", "--route_input spatial: cql-format algos only"
+        prep.append(spatial_route_field)
+        print("route input: timing-free (route_spatial.bin, train and val)", flush=True)
     if args.drop_route:
         assert args.algo in ("sbc", "hn", "bccql"), "--drop_route: strong-BC-based arms only"  # incl. sbc --bc_loss
-        train = drop_route(train, config)
-        load_val = lambda: drop_route(PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val")), config)
+        prep.append(lambda d: drop_route(d, config))
         print("route input replaced by its training mean (train and val)", flush=True)
     if args.drop_goal:
-        assert args.drop_route, "--drop_goal: with --drop_route only"
-        train = drop_goal(train, config)
-        load_val = lambda: drop_goal(drop_route(PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val")), config), config)
+        assert args.drop_route or args.route_input == "spatial", "--drop_goal: with --drop_route or --route_input spatial"
+        prep.append(lambda d: drop_goal(d, config))
         print("goal features (rules[0:3]) replaced by their training mean (train and val)", flush=True)
+
+    def prepare(d):
+        for f in prep:
+            d = f(d)
+        return d
+    train = prepare(PackedData(args.train_data or os.path.join(PACKED, f"{fmt}_train")))
+    load_val = lambda: prepare(PackedData(args.val_data or os.path.join(PACKED, f"{fmt}_val")))
     if args.algo == "cql":
         train_cql(args, config, train, args.run_dir, writer)
     elif args.algo == "bccql":
@@ -392,6 +411,8 @@ if __name__ == "__main__":
     p.add_argument("--rl_weight", type=float, default=1.0, help="bccql --bc_mode fixed: weight of the upstream actor loss (0 = BC term only)")
     p.add_argument("--drop_goal", action="store_true", help="validation: goal features (rules[0:3]) replaced by their training mean")
     p.add_argument("--bc_q_weight", type=float, default=2.5, help="bccql: TD3+BC Q weight (lambda = w / mean|Q|)")
+    p.add_argument("--route_input", default="log", choices=["log", "spatial"],
+                   help="route input: logged future positions (upstream) or timing-free (spatial_route.py; needs --derived with its stats)")
     p.add_argument("--drop_route", action="store_true", help="validation: route input replaced by its training mean")
     p.add_argument("--derived", default="/w/20262/mnonna/ckpt/derived")
     p.add_argument("--train_data", default=None, help="packed dir (default packed/FORMAT_train)")
