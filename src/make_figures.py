@@ -29,6 +29,7 @@ M = {  # key: (label, run base)
     "w_hn": ("BC + hard negatives", "step3_hn1p10_m10_b001_w256d4"),
     "u": ("BC", "step4_sbc_drop10_w256d4_normloss"),
     "u_hn": ("BC + hard negatives", "step4_hn1p10_m10_nb10_w256d4_normloss"),
+    "u_awr": ("BC + AWR", "step5_awr_t025_w256d4_normloss"),
     "u_norl": ("BC + CQL, RL term off", "step4_bccql3p10_a10_bw100_w256d4_norl"),
     "u_cql": ("BC + CQL", "step3_bccql3p10_a10_bw100_w256d4"),
 }
@@ -70,25 +71,37 @@ def save(fig, name):
     print("wrote", name)
 
 
-def fig_main():
-    order = ["ego", "w", "w_sw", "w_hn", "u", "u_hn", "u_norl", "u_cql"]
+GROUPS = [["ego"], ["w", "w_sw", "w_hn"], ["u", "u_hn", "u_awr", "u_norl", "u_cql"]]
+GROUPS_SLIDE = [["ego"], ["w", "w_hn"], ["u", "u_hn", "u_awr", "u_cql"]]  # the five arms only, for slides
+
+
+def fig_main(groups=GROUPS, name="fig_main", figsize=(7.0, 3.1)):
+    order = [k for g in groups for k in g]
     vals = {k: seeds(M[k][1], "egomean") for k in order}
     expert, tracker = succ("expert_test_log"), succ("tracker_la0.5_g2.0_test_log")
-    DATA["main"] = {k: vals[k].tolist() for k in order} | {"expert": expert, "route_follower": tracker}
-    y = np.array([0, 1.6, 2.6, 3.6, 5.2, 6.2, 7.2, 8.2])
-    fig, (a, b) = plt.subplots(1, 2, figsize=(7.0, 2.9), gridspec_kw={"width_ratios": [1.25, 1], "wspace": 0.06}, sharey=True)
+    DATA[name] = {k: vals[k].tolist() for k in order} | {"expert": expert, "route_follower": tracker}
+    y, heads, pos = [], [], 0.0
+    for gi, g in enumerate(groups):
+        if gi:
+            pos += 0.6
+            heads.append(pos - 0.18)
+            pos += 0.6
+        for _ in g:
+            y.append(pos); pos += 1.0
+    y = np.array(y); bottom = y[-1] + 0.55
+    fig, (a, b) = plt.subplots(1, 2, figsize=figsize, gridspec_kw={"width_ratios": [1.25, 1], "wspace": 0.06}, sharey=True)
     means = np.array([vals[k].mean() for k in order])
     a.barh(y, means, height=0.62, color=BLUE)
     for yi, m in zip(y, means):
         a.text(m + 1.2, yi, f"{m:.1f}", va="center", color=INK)
     a.set_xlim(0, 112); a.set_xticks([0, 25, 50, 75, 100]); a.set_xlabel("Test success (%), mean of 5 seeds")
-    a.set_yticks(y); a.set_yticklabels([M[k][0] for k in order]); a.set_ylim(8.75, -1.6); a.tick_params(axis="y", length=0)
+    a.set_yticks(y); a.set_yticklabels([M[k][0] for k in order]); a.set_ylim(bottom, -1.6); a.tick_params(axis="y", length=0)
     a.xaxis.grid(True, color=GRID, lw=0.6); a.set_axisbelow(True)
-    for yy, t in ((0.82, "rarity-weighted loss, no ego history"), (4.42, "unweighted loss, no ego history")):
-        a.text(1.5, yy, t, color=MUTED, fontsize=7, style="italic", va="center")
-    for x, lab, ls, yy in ((expert, f"expert {expert:.1f}", "-", -1.25), (tracker, f"route follower, no learning {tracker:.1f}", "--", -0.7)):
-        b.plot([x, x], [yy + 0.2, 8.75], color=MUTED, lw=0.9, ls=ls, zorder=1)
-        b.text(x - 0.25, yy, lab, color=MUTED, fontsize=7, ha="right", va="center")
+    for yy, t in zip(heads, ("rarity-weighted loss, no ego history", "unweighted loss, no ego history")):
+        a.text(1.5, yy, t, color=MUTED, fontsize=plt.rcParams["font.size"] - 1, style="italic", va="center")
+    for x, lab, ls, yy in ((expert, f"expert {expert:.1f}", "-", -1.25), (tracker, f"route follower{'' if name.startswith('slide') else ', no learning'} {tracker:.1f}", "--", -0.7)):
+        b.plot([x, x], [yy + 0.2, bottom], color=MUTED, lw=0.9, ls=ls, zorder=1)
+        b.text(x - 0.25, yy, lab, color=MUTED, fontsize=plt.rcParams["font.size"] - 1, ha="right", va="center")
     for yi, k in zip(y, order):
         v = vals[k]
         shown = v[v >= 80]
@@ -96,14 +109,14 @@ def fig_main():
         if v.mean() >= 80:
             b.plot([v.mean()] * 2, [yi - 0.32, yi + 0.32], color=INK, lw=1.4, zorder=4)
         else:
-            b.text(80.4, yi, f"← {v.mean():.1f}", va="center", color=MUTED, fontsize=7)
+            b.text(80.4, yi, f"← {v.mean():.1f}", va="center", color=MUTED, fontsize=plt.rcParams["font.size"] - 1)
     b.set_xlim(80, 100); b.set_xlabel("Zoom: each seed (dot) and mean (bar)")
     b.xaxis.grid(True, color=GRID, lw=0.6); b.set_axisbelow(True); b.tick_params(axis="y", length=0)
     b.spines["left"].set_visible(False)
-    save(fig, "fig_main")
+    save(fig, name)
 
 
-def grouped(ax, groups, series, values, colors, ylabel, ymax=108, clear=None):
+def grouped(ax, groups, series, values, colors, ylabel, ymax=108, clear=None, fs=6.5):
     """values[g][s] = array of seed values or None."""
     w = 0.8 / len(series)
     for j, (s, c) in enumerate(zip(series, colors)):
@@ -119,14 +132,14 @@ def grouped(ax, groups, series, values, colors, ylabel, ymax=108, clear=None):
             ly = v.mean() + (v.std(ddof=1) if len(v) > 1 else 0) + 1.5
             if clear is not None and clear - 6 < ly < clear + 1.5:  # keep the label off the reference line
                 ly = clear + 1.5
-            ax.text(x, ly, f"{v.mean():.0f}", ha="center", va="bottom", color=INK, fontsize=6.5, zorder=5,
+            ax.text(x, ly, f"{v.mean():.0f}", ha="center", va="bottom", color=INK, fontsize=fs, zorder=5,
                     bbox=dict(facecolor="white", edgecolor="none", pad=0.6))
     ax.set_xticks(range(len(groups))); ax.set_xticklabels(groups); ax.tick_params(axis="x", length=0)
     ax.set_ylim(0, ymax); ax.set_yticks([0, 25, 50, 75, 100]); ax.set_ylabel(ylabel)
     ax.yaxis.grid(True, color=GRID, lw=0.6); ax.set_axisbelow(True)
 
 
-def fig_route():
+def fig_route(name="fig_route", figsize=(3.5, 2.5)):
     R = {"BC\nweighted": ("step3_sbc_drop10_w256d4", "step4_sbc_drop10_w256d4_noroute", "step4_sbc_drop10_w256d4_nogoal"),
          "BC + hard neg.\nweighted": ("step3_hn1p10_m10_b001_w256d4", "step4_hn1p10_m10_b001_w256d4_noroute", "step4_hn1p10_m10_b001_w256d4_nogoal"),
          "BC\nunweighted": ("step4_sbc_drop10_w256d4_normloss", "step4_sbc_drop10_w256d4_normloss_noroute", None),
@@ -134,13 +147,14 @@ def fig_route():
     series = ["oracle route", "no route", "no route, no goal"]
     vals = {g: {s: (seeds(b, "egomean") if b else None) for s, b in zip(series, bases)} for g, bases in R.items()}
     DATA["route"] = {g.replace("\n", " "): {s: (v.tolist() if v is not None else None) for s, v in d.items()} for g, d in vals.items()}
-    fig, ax = plt.subplots(figsize=(3.5, 2.5))
+    fig, ax = plt.subplots(figsize=figsize)
+    big = figsize[0] > 4
     tr = succ("tracker_la0.5_g2.0_test_log")
-    grouped(ax, list(R), series, vals, [BLUE, ORANGE, AQUA], "Test success (%)", clear=tr)
-    ax.axhline(tr, color=MUTED, lw=0.9, ls="--", zorder=1); ax.text(3.52, tr, "route\nfollower,\nno learning", color=MUTED, fontsize=6.5, ha="left", va="center")
-    ax.legend(ncol=3, loc="upper center", bbox_to_anchor=(0.5, 1.17), handlelength=1, columnspacing=1, fontsize=7)
-    ax.tick_params(axis="x", labelsize=6.5)
-    save(fig, "fig_route")
+    grouped(ax, list(R), series, vals, [BLUE, ORANGE, AQUA], "Test success (%)", clear=tr, fs=8.5 if figsize[0] > 4 else 6.5)
+    ax.axhline(tr, color=MUTED, lw=0.9, ls="--", zorder=1); ax.text(3.6, tr, "route\nfollower,\nno learning", color=MUTED, fontsize=8.5 if big else 6.5, ha="left", va="center")
+    ax.legend(ncol=3, loc="upper center", bbox_to_anchor=(0.5, 1.17), handlelength=1, columnspacing=1, fontsize=9 if big else 7)
+    ax.tick_params(axis="x", labelsize=8.5 if big else 6.5)
+    save(fig, name)
 
 
 def fig_traffic():
@@ -260,5 +274,10 @@ if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     for f in (fig_main, fig_route, fig_traffic, fig_weights, fig_quality, fig_stability):
         f()
+    # slide versions: fewer rows / larger type at the same pixel size
+    with plt.rc_context({"font.size": 10}):
+        fig_main(GROUPS_SLIDE, "slide_main", (7.0, 3.3))
+    with plt.rc_context({"font.size": 10.5}):
+        fig_route("slide_route", (4.6, 3.3))
     json.dump(DATA, open(os.path.join(OUT, "figure_data.json"), "w"), indent=1)
     print(json.dumps(DATA["weights"], indent=1))

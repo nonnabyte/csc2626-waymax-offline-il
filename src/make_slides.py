@@ -61,80 +61,74 @@ def panel(fig, x, top, width, height):
                                 facecolor=PANEL, edgecolor="none", mutation_aspect=W / H))
 
 
+def tiles(fig, y, items, height=0.2, head=20, sub=14.5):
+    """Row of equal panels across the text width: bold head + muted line. Returns the y below."""
+    gap = 0.025; tw = (R - L - (len(items) - 1) * gap) / len(items)
+    for i, (h, s) in enumerate(items):
+        x = L + i * (tw + gap)
+        panel(fig, x, y, tw, height)
+        fig.text(x + 0.022, y - 0.042, h, fontsize=head, color=INK, weight="bold", va="top")
+        para(fig, x + 0.022, y - 0.042 - head * 1.75 / 72 / H, s, sub, tw - 0.044, color=MUTED)
+    return y - height
+
+
+def item(fig, x, y, head, sub, width, hs=21, ss=15):
+    """Bold statement with one muted line of explanation. Returns the y below."""
+    y = para(fig, x, y, head, hs, width, weight="bold", lead=1.25)
+    return para(fig, x, y - 0.008, sub, ss, width, color=MUTED) - 0.045
+
+
+def label(fig, x, y, text):
+    fig.text(x, y, text, fontsize=14, color=BLUE, weight="bold", va="top")
+    return y - 0.06
+
+
 def s1():
     fig, y = slide("Does offline RL or hard-negative training beat plain behaviour cloning for driving?", 1)
-    cw = 0.45
-    fig.text(L, y, "Why this problem", fontsize=15, color=BLUE, weight="bold", va="top")
-    bullets(fig, L, y - 0.062, [
-        "Learned driving policies usually add machinery on top of behaviour cloning (BC): offline RL, hard negatives, advantage weighting.",
-        "Reported gains are hard to trust: methods differ in network size, tuning effort and number of seeds.",
-        "We ask a narrow question: under equal conditions, what does each addition actually buy?"], 17, cw)
-    px = 0.535; pw = R - px; pad = 0.025
-    fig.text(px + pad, y, "Controlled setup", fontsize=15, color=BLUE, weight="bold", va="top")
-    end = bullets(fig, px + pad, y - 0.062, [
-        "Waymax simulator, Waymo Open Motion Dataset, closed-loop driving.",
-        "Five methods: BC, BC without ego history, + hard negatives, + CQL (offline RL), + AWR.",
-        "Same policy network and inputs for every method.",
-        "Same tuning budget: 6 configurations each, chosen on validation only.",
-        "5 seeds; 1,000 held-out test scenarios, plus a second fresh 1,000."], 16, pw - 2 * pad, gap=0.02)
-    panel(fig, px, y + 0.035, pw, (y + 0.035) - (end + 0.02 - 0.035))
+    y = para(fig, L, y, "Driving policies usually add machinery on top of behaviour cloning, "
+                        "but the reported gains are rarely compared under equal conditions.", 18.5, 0.80, lead=1.4) - 0.06
+    y = label(fig, L, y, "Our approach: a controlled comparison in the Waymax simulator")
+    tiles(fig, y, [("5 methods", "BC, BC without ego history, + hard negatives, + CQL, + AWR"),
+                   ("Equal conditions", "same network, same tuning budget, chosen on validation"),
+                   ("5 seeds each", "1,000 held-out scenarios, then a fresh 1,000")], height=0.215)
     return fig
 
 
 def s2():
     fig, y = slide("Metric: closed-loop success over 8-second rollouts", 2)
-    y = para(fig, L, y, "A rollout counts as a success only if all three hold:", 17, R - L) - 0.02
-    gap = 0.025; tw = (R - L - 2 * gap) / 3; th = 0.185
-    for i, (head, sub) in enumerate((("Reaches the goal", "ends within 3 m of the logged end point"),
-                                     ("No collision", "with any other road user"),
-                                     ("Stays on the road", "never leaves the drivable area"))):
-        x = L + i * (tw + gap)
-        panel(fig, x, y, tw, th)
-        fig.text(x + 0.02, y - 0.04, head, fontsize=19, color=INK, weight="bold", va="top")
-        para(fig, x + 0.02, y - 0.105, sub, 14, tw - 0.04, color=MUTED)
-    y -= th + 0.05
-    cw = (R - L - 0.05) / 2
-    fig.text(L, y, "Reference points on the same test set", fontsize=15, color=BLUE, weight="bold", va="top")
-    bullets(fig, L, y - 0.062, [
-        "Logged human driving replayed: 98.6% (ceiling).",
-        "Following the given route with no learning: 94.9%."], 16, cw)
-    x2 = L + cw + 0.05
-    fig.text(x2, y, "Also measured", fontsize=15, color=BLUE, weight="bold", va="top")
-    bullets(fig, x2, y - 0.062, [
-        "Jerk (smoothness) and the type of each failure.",
-        "Stress tests: traffic that reacts to the car, the route input removed, a second held-out test set."], 16, cw)
+    y = label(fig, L, y, "A rollout succeeds only if all three hold")
+    y = tiles(fig, y, [("Reaches the goal", "within 3 m of the logged end"),
+                       ("No collision", "with any road user"),
+                       ("Stays on the road", "never leaves the road")], height=0.16, sub=14) - 0.075
+    y = label(fig, L, y, "Reference points on the same test set")
+    half = (R - L) / 2
+    for i, (num, txt) in enumerate((("98.6%", "human driver, replayed"), ("94.9%", "following the route, no learning"))):
+        x = L + i * half
+        fig.text(x, y, num, fontsize=40, color=INK, weight="bold", va="top")
+        fig.text(x, y - 0.105, txt, fontsize=15, color=MUTED, va="top")
     return fig
 
 
 def s3():
     fig, y = slide("Two fixes make plain BC match the expert; the add-ons then add nothing", 3)
-    iw = 0.635
-    bottom = image(fig, "fig_main.png", L, y + 0.01, iw)
-    x = L + iw + 0.03; cw = R - x
-    fig.text(x, y, "What we learned", fontsize=15, color=BLUE, weight="bold", va="top")
-    yy = bullets(fig, x, y - 0.062, [
-        "Hide the policy's own past actions: 40.5% → 90.8%. It was copying itself.",
-        "Drop the action-rarity loss weights: 90.8% → 98.2%. Expert: 98.6%.",
-        "On that BC: hard negatives +0.1, AWR −0.1, CQL −2.3 points."], 15.5, cw)
-    para(fig, L, min(bottom, yy) - 0.035, "The same result holds on a fresh 1,000-scenario test set, at three network sizes, and with traffic that reacts to the car.",
-         14.5, R - L, color=MUTED)
+    iw = 0.63
+    image(fig, "slide_main.png", L, y + 0.012, iw)
+    x = L + iw + 0.035; cw = R - x
+    yy = item(fig, x, y + 0.004, "40.5 → 90.8", "hide the policy's own past actions", cw)
+    yy = item(fig, x, yy, "90.8 → 98.2", "drop the rarity weights in the loss", cw)
+    item(fig, x, yy, "+0.1, −0.1, −2.3", "hard negatives, AWR and CQL on top of that", cw)
     return fig
 
 
 def s4():
     fig, y = slide("The add-ons were fixing the loss, and everything leans on the route", 4)
     iw = 0.45
-    image(fig, "fig_route.png", L, y + 0.015, iw)
-    x = L + iw + 0.04; cw = R - x
-    fig.text(x, y, "What we learned", fontsize=15, color=BLUE, weight="bold", va="top")
-    yy = bullets(fig, x, y - 0.062, [
-        "Hard negatives (+6.8) and CQL (+5.1) only helped on the badly weighted BC. They were compensating for the loss.",
-        "The policy is given the logged future route. Without it the best method reaches about 40%."], 15.5, cw)
-    yy -= 0.02
-    fig.text(x, yy, "Next week", fontsize=15, color=BLUE, weight="bold", va="top")
-    bullets(fig, x, yy - 0.062, [
-        "Experiments are complete: write the report.",
-        "Open question for future work: a route built from the map instead of the log."], 15.5, cw)
+    image(fig, "slide_route.png", L, y + 0.012, iw)
+    x = L + iw + 0.05; cw = R - x
+    yy = item(fig, x, y + 0.004, "Add-ons were compensating", "Hard negatives (+6.8) and CQL (+5.1) only helped the badly weighted BC.", cw)
+    yy = item(fig, x, yy, "The route does the work", "Without the logged route, the best method reaches about 40%.", cw)
+    yy = label(fig, x, yy - 0.01, "Next week")
+    para(fig, x, yy, "Experiments are complete: write the report. Open question: a route built from the map.", 15, cw, color=INK)
     return fig
 
 
