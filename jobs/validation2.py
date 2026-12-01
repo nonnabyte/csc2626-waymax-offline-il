@@ -13,6 +13,7 @@ Stages (python jobs/validation2.py STAGE [--submit]; existing runs / outputs are
             steering ~alike; the trainers differ mainly in learning rate (3e-5 vs 1e-4). Swap it, 5 seeds, test:
             control / arm 2 / arm 3 at 3e-5, arm 4 without RL at 1e-4
   close     closing the stated limits: fresh held-out split (test2), two more network sizes, AWR (arm 5)
+  spatial_lr  learning-rate sweep (LR_GRID) per method, path-only route, seed 0, validation
   spatial   timing-free route input + no goal features: all arms, SPATIAL_SEEDS, test and test2
   hnnorm    hard negatives on the unweighted BC: 6 configs (margin x hinge weight) x 5 seeds, val + test
   bcloss2   that run under IDM / capped IDM and without the route; and arm 2 with the upstream loss minus
@@ -30,6 +31,7 @@ A1, A2, A3, A3OLD, A4, CTL = ("step2_bca_w256d4", "step3_sbc_drop10_w256d4", "st
                               "step3_sbcsw100_drop10_w256d4")
 EGO = ["--ego_history", "mean"]
 SPLIT["test2"] = "../splits/test2.txt"
+LR_GRID = (3e-5, 1e-4, 3e-4)
 SPATIAL_SEEDS = range(5)  # seed 0 pilot checked 2026-12-01; seeds 1-4 added
 UNW, UNW_HN, NORL = "step4_sbc_drop10_w256d4_normloss", "step4_hn1p10_m10_nb10_w256d4_normloss", "step4_bccql3p10_a10_bw100_w256d4_norl"
 
@@ -132,6 +134,23 @@ def main(stage):
                     evaluate(n, split, "spatial", ([] if base == A1 else EGO) + ["--route", "spatial", "--goal", "mean"], j)
         for split in ("test", "test2"):
             V.evaluate("expert", split, "spatial", [], model_type="expert")
+    elif stage == "spatial_lr":
+        # TA feedback: each method at its own best learning rate. Path-only route, seed 0, validation only:
+        # the existing run at its original lr plus the two other values of LR_GRID; selection by val arrival.
+        DSP = "/w/20262/mnonna/ckpt/derived_spatial"
+        sp = ["--route_input", "spatial", "--drop_goal", "--derived", DSP]
+        AWR = "step5_awr_t025_w256d4_normloss"
+        for base in (A1, A2, A3, A4, UNW, UNW_HN, AWR):
+            short_ = re.sub(r'^step[0-9]_', '', base)
+            ev = ([] if base == A1 else EGO) + ["--route", "spatial", "--goal", "mean"]
+            evaluate(f"step6_{short_}_spatial_s0", "val", "spatial", ev)
+            lr0 = json.load(open(os.path.join(R, f"{base}_s0", "run_args.json")))["lr"]
+            for lr in LR_GRID:
+                if abs(lr - lr0) / lr0 < 1e-6:
+                    continue
+                n = f"step7_{short_}_spatial_lr{lr:.0e}".replace("e-0", "e") + "_s0"
+                extra = sp + (["--advantages", DSP + "/value_w256d4"] if base == AWR else [])
+                evaluate(n, "val", "spatial", ev, train(n, base, 0, extra, lr=lr))
     elif stage == "close":
         # (a) fresh held-out split test2 (make_splits.py): every reported method, 5 seeds, evaluation only
         V.evaluate("expert", "test2", "log", [], model_type="expert")

@@ -5,8 +5,10 @@ Metrics per rollout (no evaluation errors expected; an error counts as a failure
            EasyChauffeur-style); when the logged path is under 1 m (near-stationary human,
            route_progress None) the old goal criterion (within 3 m of the logged end) is used.
   success  the original criterion: goal reached (within 3 m of the logged end), no collision, no off-road.
-Comparisons: Welch t-test over seed means, and a seed x scenario bootstrap (10000 draws, paired
-over scenarios) as in final_results.py.
+Comparisons: Welch t-test over seed means; a seed x scenario bootstrap (10000 draws, paired over
+scenarios) as in final_results.py; and an exact McNemar test on per-scenario outcomes, where each
+method's outcome on a scenario is its majority over the 5 seeds (>= 3 of 5), so every scenario is
+one paired observation. Holm correction over the comparison family for both Welch and McNemar.
 
 Usage: python spatial_results.py [EVAL_DIR]
 """
@@ -45,6 +47,23 @@ def load(path, ids, metric):
     return np.array([outcome(rows[i], metric) for i in ids], float), rows
 
 
+def holm(ps):
+    """Holm-Bonferroni adjusted p-values, same order as ps."""
+    order = np.argsort(ps)
+    adj, run = np.empty(len(ps)), 0.0
+    for k, i in enumerate(order):
+        run = max(run, min(1.0, (len(ps) - k) * ps[i]))
+        adj[i] = run
+    return adj
+
+
+def mcnemar(a, b):
+    """Exact two-sided McNemar on paired binary outcomes: (A-only wins, B-only wins, p)."""
+    n10, n01 = int(((a == 1) & (b == 0)).sum()), int(((a == 0) & (b == 1)).sum())
+    p = stats.binomtest(n10, n10 + n01, 0.5).pvalue if n10 + n01 else 1.0
+    return n10, n01, p
+
+
 def main():
     rng = np.random.default_rng(0)
     for split in ("test", "test2"):
@@ -67,7 +86,8 @@ def main():
                     extra = f"  collided {col:4.1f}  off-road {off:4.1f}  jerk {jerk:5.2f}"
                 print(f"{arm:32s} seeds " + " ".join(f"{x:5.1f}" for x in v) + f"  mean {v.mean():5.1f} sd {v.std(ddof=1):4.2f} (±{h:.1f}){extra}")
             W = rng.multinomial(len(ids), np.full(len(ids), 1 / len(ids)), size=10000).T / len(ids)
-            print("comparison (A - B)                                          diff   welch p   bootstrap 95% CI")
+            print("comparison (A - B)                                          diff   welch p (Holm)     bootstrap 95% CI   McNemar A-only/B-only  p (Holm)")
+            rows = []
             for a, b in COMPARE:
                 sa, sb = 100 * M[a].mean(1), 100 * M[b].mean(1)
                 p = stats.ttest_ind(sa, sb, equal_var=False).pvalue
@@ -77,7 +97,11 @@ def main():
                     pick = rng.integers(len(S), size=(10000, len(S)))
                     boot.append(per[pick, np.arange(10000)[:, None]].mean(1))
                 lo, hi = np.percentile(boot[0] - boot[1], [2.5, 97.5])
-                print(f"  {a:30s} - {b:24s} {sa.mean() - sb.mean():+5.1f}   {p:7.4f}   [{lo:+5.1f}, {hi:+5.1f}]")
+                n10, n01, pm = mcnemar((M[a].sum(0) >= 3).astype(int), (M[b].sum(0) >= 3).astype(int))
+                rows.append((a, b, sa.mean() - sb.mean(), p, lo, hi, n10, n01, pm))
+            hw, hm = holm(np.array([r[3] for r in rows])), holm(np.array([r[8] for r in rows]))
+            for (a, b, d, p, lo, hi, n10, n01, pm), pw, pmh in zip(rows, hw, hm):
+                print(f"  {a:30s} - {b:24s} {d:+5.1f}   {p:7.4f} ({pw:6.4f})   [{lo:+5.1f}, {hi:+5.1f}]   {n10:4d}/{n01:<4d}  {pm:8.2e} ({pmh:8.2e})")
 
 
 if __name__ == "__main__":
