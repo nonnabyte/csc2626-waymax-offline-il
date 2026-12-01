@@ -13,6 +13,7 @@ Stages (python jobs/validation2.py STAGE [--submit]; existing runs / outputs are
             steering ~alike; the trainers differ mainly in learning rate (3e-5 vs 1e-4). Swap it, 5 seeds, test:
             control / arm 2 / arm 3 at 3e-5, arm 4 without RL at 1e-4
   close     closing the stated limits: fresh held-out split (test2), two more network sizes, AWR (arm 5)
+  transformer SceneTransformer policy for 6 methods, path-only route, seed 0, test and test2
   spatial_lr  learning-rate sweep (LR_GRID) per method, path-only route, seed 0, validation
   spatial   timing-free route input + no goal features: all arms, SPATIAL_SEEDS, test and test2
   hnnorm    hard negatives on the unweighted BC: 6 configs (margin x hinge weight) x 5 seeds, val + test
@@ -134,6 +135,20 @@ def main(stage):
                     evaluate(n, split, "spatial", ([] if base == A1 else EGO) + ["--route", "spatial", "--goal", "mean"], j)
         for split in ("test", "test2"):
             V.evaluate("expert", split, "spatial", [], model_type="expert")
+    elif stage == "transformer":
+        # TA feedback (policy class): the SceneTransformer backbone (policy.py) in place of the MLP, path-only
+        # route, seed 0, each method at its current learning rate. Tests whether the conclusions depend on the
+        # architecture: the two BC fixes (A1, A2, UNW) and the add-ons on the fixed BC (UNW_HN, AWR, A4).
+        DSP = "/w/20262/mnonna/ckpt/derived_spatial"
+        sp = ["--route_input", "spatial", "--drop_goal", "--derived", DSP, "--arch", "transformer"]
+        AWR = "step5_awr_t025_w256d4_normloss"
+        for base in (A1, A2, UNW, UNW_HN, AWR, A4):
+            short_ = re.sub(r'^step[0-9]_', '', base)
+            n = f"step8_{short_}_tf_spatial_s0"
+            j = train(n, base, 0, sp + (["--advantages", DSP + "/value_w256d4"] if base == AWR else []))
+            ev = ([] if base == A1 else EGO) + ["--route", "spatial", "--goal", "mean", "--arch", "transformer"]
+            for split in ("test", "test2"):
+                evaluate(n, split, "spatial", ev, j)
     elif stage == "spatial_lr":
         # TA feedback: each method at its own best learning rate. Path-only route, seed 0, validation only:
         # the existing run at its original lr plus the two other values of LR_GRID; selection by val arrival.
