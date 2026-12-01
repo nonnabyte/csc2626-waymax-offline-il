@@ -121,7 +121,7 @@ def train_bc(args, config, train, val, run_dir, writer):
     device, rng = config.device, np.random.default_rng(args.seed)
     augment = lambda s, a: (s, a)
     if args.algo in ("bca", "sbc", "hn", "awr"):
-        model = policy.sized_actor(config, args.width, args.depth).to(device)
+        model = policy.sized_actor(config, args.width, args.depth, args.arch).to(device)
         norm = state_normalizer(config, device)
         predict = lambda s: policy.deterministic_action(model, norm(s))
         save = lambda path: torch.save({"actor_state_dict": model.state_dict()}, path)
@@ -242,7 +242,7 @@ def train_cql(args, config, train, run_dir, writer, val=None):
     device, rng = config.device, np.random.default_rng(args.seed)
     norm = state_normalizer(config, device)
     # CQLTrainer builds Actor(config) / Critic(config) itself; have it build the sized ones
-    cql_trainer.Actor = lambda c: policy.sized_actor(c, args.width, args.depth)
+    cql_trainer.Actor = lambda c: policy.sized_actor(c, args.width, args.depth, args.arch)
     cql_trainer.Critic = lambda c: policy.sized_critic(c, args.width, args.depth)
     if args.algo == "bccql":
         from bccql import BCCQLTrainer
@@ -389,6 +389,7 @@ if __name__ == "__main__":
     p.add_argument("--batch_size", type=int, default=1024)
     p.add_argument("--width", type=int, default=policy.BASE_WIDTH, help="bca/cql policy width")
     p.add_argument("--depth", type=int, default=policy.BASE_DEPTH, help="bca/cql policy depth")
+    p.add_argument("--arch", default="mlp", choices=policy.ARCHS, help="policy backbone: structured MLP or SceneTransformer (policy.py)")
     p.add_argument("--ego_dropout", type=float, default=0.0, help="sbc/cql: P(drop ego accel/yaw rate)")
     p.add_argument("--steer_weight", type=float, default=1.0, help="sbc ablation: training weight of the steering squared error")
     p.add_argument("--bc_loss", default="upstream", choices=["upstream", "normalized", "unweighted"],

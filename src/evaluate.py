@@ -219,6 +219,7 @@ if __name__ == "__main__":
     parser.add_argument('--state_stats', type=str, default=ev.TrainingConfig().state_stats_structured_path,
                         help="cql: normalization stats the policy was trained with")
     parser.add_argument('--width', type=int, default=policy.BASE_WIDTH, help="cql: actor width (policy.py)")
+    parser.add_argument('--arch', default='mlp', choices=policy.ARCHS, help="cql: actor backbone (policy.py)")
     parser.add_argument('--depth', type=int, default=policy.BASE_DEPTH, help="cql: actor depth (policy.py)")
     parser.add_argument('--ego_history', choices=['real', 'mean'], default='real',
                         help="cql: 'mean' feeds ego accel / yaw_rate as their training mean (--ego_dropout 1.0 runs)")
@@ -239,7 +240,7 @@ if __name__ == "__main__":
     SIM_AGENTS = args.sim_agents
     print(f"sim agents: {SIM_AGENTS}, ego history: {args.ego_history}")
     # cql checkpoints (CQL and bca runs) hold a policy.py actor; upstream main() builds CQL_Actor(config)
-    ev.CQL_Actor = lambda c: policy.sized_actor(c, args.width, args.depth)
+    ev.CQL_Actor = lambda c: policy.sized_actor(c, args.width, args.depth, args.arch)
     if args.upstream_features:
         assert args.model_type in ('bcs', 'cql'), "--upstream_features applies to bcs/cql"
         FEATURE_VARIANT = "unified_upstream"
