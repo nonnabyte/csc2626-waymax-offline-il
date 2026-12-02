@@ -57,7 +57,11 @@ class BCCQLTrainer(CQLTrainer):
         q1_random = q1_random.view(batch_size, self.cql_n_actions, 1)
         q2_random = q2_random.view(batch_size, self.cql_n_actions, 1)
 
-        policy_actions, _ = self.actor.sample(repeated_states_dict)
+        # No graph through the actor here: the critic step only updates the critic, and the actor's
+        # gradients from it are cleared (actor_optimizer.zero_grad) before the actor update, so this is
+        # numerically identical to upstream and needs far less memory (n_actions x batch actor passes).
+        with torch.no_grad():
+            policy_actions, _ = self.actor.sample(repeated_states_dict)
         q1_policy, q2_policy = self.critic(repeated_states_dict, policy_actions)
         q1_policy = q1_policy.view(batch_size, self.cql_n_actions, 1)
         q2_policy = q2_policy.view(batch_size, self.cql_n_actions, 1)
