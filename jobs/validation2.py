@@ -13,6 +13,7 @@ Stages (python jobs/validation2.py STAGE [--submit]; existing runs / outputs are
             steering ~alike; the trainers differ mainly in learning rate (3e-5 vs 1e-4). Swap it, 5 seeds, test:
             control / arm 2 / arm 3 at 3e-5, arm 4 without RL at 1e-4
   close     closing the stated limits: fresh held-out split (test2), two more network sizes, AWR (arm 5)
+  spatial_tuned  5 seeds at the validation-selected learning rates (outputs/spatial_lr_selection.json)
   transformer SceneTransformer policy for 6 methods, path-only route, seed 0, test and test2
   spatial_lr  learning-rate sweep (LR_GRID) per method, path-only route, seed 0, validation
   spatial   timing-free route input + no goal features: all arms, SPATIAL_SEEDS, test and test2
@@ -135,6 +136,25 @@ def main(stage):
                     evaluate(n, split, "spatial", ([] if base == A1 else EGO) + ["--route", "spatial", "--goal", "mean"], j)
         for split in ("test", "test2"):
             V.evaluate("expert", split, "spatial", [], model_type="expert")
+    elif stage == "spatial_tuned":
+        # 5 seeds at each method's validation-selected learning rate (src/select_lr.py), test and test2.
+        # Methods whose best lr is the original one reuse their step6 runs (already 5 seeds, evaluated).
+        DSP = "/w/20262/mnonna/ckpt/derived_spatial"
+        sel = json.load(open("/w/20262/mnonna/outputs/spatial_lr_selection.json"))
+        sp = ["--route_input", "spatial", "--drop_goal", "--derived", DSP]
+        AWR = "step5_awr_t025_w256d4_normloss"
+        for base in (A1, A2, A3, A4, UNW, UNW_HN, AWR):
+            short_ = re.sub(r'^step[0-9]_', '', base)
+            s_ = sel[short_]
+            if s_["prefix"].startswith("step6_"):
+                continue
+            ev = ([] if base == A1 else EGO) + ["--route", "spatial", "--goal", "mean"]
+            extra = sp + (["--advantages", DSP + "/value_w256d4"] if base == AWR else [])
+            for s in range(5):
+                n = f"{s_['prefix']}_s{s}"
+                j = train(n, base, s, extra, lr=s_["lr"])
+                for split in ("test", "test2"):
+                    evaluate(n, split, "spatial", ev, j)
     elif stage == "transformer":
         # TA feedback (policy class): the SceneTransformer backbone (policy.py) in place of the MLP, path-only
         # route, seed 0, each method at its current learning rate. Tests whether the conclusions depend on the

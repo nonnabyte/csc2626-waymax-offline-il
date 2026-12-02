@@ -10,7 +10,9 @@ scenarios) as in final_results.py; and an exact McNemar test on per-scenario out
 method's outcome on a scenario is its majority over the 5 seeds (>= 3 of 5), so every scenario is
 one paired observation. Holm correction over the comparison family for both Welch and McNemar.
 
-Usage: python spatial_results.py [EVAL_DIR]
+Usage: python spatial_results.py [EVAL_DIR] [tuned]
+  tuned: each method at its validation-selected learning rate (outputs/spatial_lr_selection.json,
+  select_lr.py) instead of its originally configured one.
 """
 import json, os, sys
 
@@ -18,6 +20,7 @@ import numpy as np
 from scipy import stats
 
 D = sys.argv[1] if len(sys.argv) > 1 else "/w/20262/mnonna/outputs/eval"
+TUNED = len(sys.argv) > 2 and sys.argv[2] == "tuned"
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 ARMS = {
     "BC with ego history": "step6_bca_w256d4_spatial",
@@ -66,6 +69,12 @@ def mcnemar(a, b):
 
 def main():
     rng = np.random.default_rng(0)
+    if TUNED:
+        sel = json.load(open("/w/20262/mnonna/outputs/spatial_lr_selection.json"))
+        for arm, base in list(ARMS.items()):
+            s = sel[base[len("step6_"):-len("_spatial")]]
+            ARMS[arm] = s["prefix"]
+            print(f"{arm:32s} lr {s['lr']:g} (configured {s['lr_original']:g}) -> {s['prefix']}")
     for split in ("test", "test2"):
         ids = open(os.path.join(ROOT, "splits", f"{split}.txt")).read().split()
         for metric in ("arrival", "success"):
