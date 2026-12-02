@@ -11,8 +11,8 @@ method's outcome on a scenario is its majority over the 5 seeds (>= 3 of 5), so 
 one paired observation. Holm correction over the comparison family for both Welch and McNemar.
 
 Usage: python spatial_results.py [EVAL_DIR] [tuned]
-  tuned: each method at its validation-selected learning rate (outputs/spatial_lr_selection.json,
-  select_lr.py) instead of its originally configured one.
+  tuned: each method at its validation-selected learning rate and training length
+  (outputs/spatial_final_selection.json; select_lr.py, select_epochs.py).
 """
 import json, os, sys
 
@@ -70,11 +70,11 @@ def mcnemar(a, b):
 def main():
     rng = np.random.default_rng(0)
     if TUNED:
-        sel = json.load(open("/w/20262/mnonna/outputs/spatial_lr_selection.json"))
+        sel = json.load(open("/w/20262/mnonna/outputs/spatial_final_selection.json"))
         for arm, base in list(ARMS.items()):
             s = sel[base[len("step6_"):-len("_spatial")]]
             ARMS[arm] = s["prefix"]
-            print(f"{arm:32s} lr {s['lr']:g} (configured {s['lr_original']:g}) -> {s['prefix']}")
+            print(f"{arm:32s} lr {s['lr']:g} (configured {s['lr_original']:g}), {s['epochs']} epochs -> {s['prefix']}")
     for split in ("test", "test2"):
         ids = open(os.path.join(ROOT, "splits", f"{split}.txt")).read().split()
         for metric in ("arrival", "success"):

@@ -13,7 +13,8 @@ Stages (python jobs/validation2.py STAGE [--submit]; existing runs / outputs are
             steering ~alike; the trainers differ mainly in learning rate (3e-5 vs 1e-4). Swap it, 5 seeds, test:
             control / arm 2 / arm 3 at 3e-5, arm 4 without RL at 1e-4
   close     closing the stated limits: fresh held-out split (test2), two more network sizes, AWR (arm 5)
-  spatial_tuned  5 seeds at the validation-selected learning rates (outputs/spatial_lr_selection.json)
+  spatial_epochs 2000-epoch run per method at its selected lr, seed 0, validation (select_epochs.py)
+  spatial_tuned  5 seeds at the selected lr and training length (outputs/spatial_final_selection.json)
   transformer SceneTransformer policy for 6 methods, path-only route, seed 0, test and test2
   spatial_lr  learning-rate sweep (LR_GRID) per method, path-only route, seed 0, validation
   spatial   timing-free route input + no goal features: all arms, SPATIAL_SEEDS, test and test2
@@ -38,7 +39,7 @@ SPATIAL_SEEDS = range(5)  # seed 0 pilot checked 2026-12-01; seeds 1-4 added
 UNW, UNW_HN, NORL = "step4_sbc_drop10_w256d4_normloss", "step4_hn1p10_m10_nb10_w256d4_normloss", "step4_bccql3p10_a10_bw100_w256d4_norl"
 
 
-def train(name, base, seed, extra=(), lr=None, algo=None, dep=None):
+def train(name, base, seed, extra=(), lr=None, algo=None, dep=None, epochs=None):
     """Train `name` from base's seed-0 run_args (+ extra flags) unless it exists; returns a job id or None."""
     if os.path.exists(os.path.join(R, name, "model_last.pth")):
         return None
@@ -49,7 +50,7 @@ def train(name, base, seed, extra=(), lr=None, algo=None, dep=None):
         if k in NOT_FLAGS or v is None or v is False:
             continue
         flags += [f"--{k}"] if v is True else [f"--{k}", str(v)]
-    return sbatch(["sbatch", "-J", name] + ([f"--dependency=afterok:{dep}"] if dep else []) + ["jobs/train.sbatch", algo or a0["algo"], str(seed), str(a0["epochs"]), str(lr or a0["lr"]),
+    return sbatch(["sbatch", "-J", name] + ([f"--dependency=afterok:{dep}"] if dep else []) + ["jobs/train.sbatch", algo or a0["algo"], str(seed), str(epochs or a0["epochs"]), str(lr or a0["lr"]),
                    name] + flags + list(extra))
 
 
@@ -136,11 +137,25 @@ def main(stage):
                     evaluate(n, split, "spatial", ([] if base == A1 else EGO) + ["--route", "spatial", "--goal", "mean"], j)
         for split in ("test", "test2"):
             V.evaluate("expert", split, "spatial", [], model_type="expert")
-    elif stage == "spatial_tuned":
-        # 5 seeds at each method's validation-selected learning rate (src/select_lr.py), test and test2.
-        # Methods whose best lr is the original one reuse their step6 runs (already 5 seeds, evaluated).
+    elif stage == "spatial_epochs":
+        # Training-length check: each method at its selected lr for 2000 epochs (vs 500), seed 0, validation.
         DSP = "/w/20262/mnonna/ckpt/derived_spatial"
         sel = json.load(open("/w/20262/mnonna/outputs/spatial_lr_selection.json"))
+        sp = ["--route_input", "spatial", "--drop_goal", "--derived", DSP]
+        AWR = "step5_awr_t025_w256d4_normloss"
+        for base in (A1, A2, A3, A4, UNW, UNW_HN, AWR):
+            short_ = re.sub(r'^step[0-9]_', '', base)
+            s_ = sel[short_]
+            n = f"{s_['prefix']}_e2000_s0"
+            ev = ([] if base == A1 else EGO) + ["--route", "spatial", "--goal", "mean"]
+            extra = sp + (["--advantages", DSP + "/value_w256d4"] if base == AWR else [])
+            evaluate(n, "val", "spatial", ev, train(n, base, 0, extra, lr=s_["lr"], epochs=2000))
+    elif stage == "spatial_tuned":
+        # 5 seeds at each method's validation-selected learning rate and training length
+        # (src/select_lr.py, src/select_epochs.py), test and test2. Methods whose selection is the
+        # original (lr, 500 epochs) reuse their step6 runs (already 5 seeds, evaluated).
+        DSP = "/w/20262/mnonna/ckpt/derived_spatial"
+        sel = json.load(open("/w/20262/mnonna/outputs/spatial_final_selection.json"))
         sp = ["--route_input", "spatial", "--drop_goal", "--derived", DSP]
         AWR = "step5_awr_t025_w256d4_normloss"
         for base in (A1, A2, A3, A4, UNW, UNW_HN, AWR):
@@ -152,7 +167,7 @@ def main(stage):
             extra = sp + (["--advantages", DSP + "/value_w256d4"] if base == AWR else [])
             for s in range(5):
                 n = f"{s_['prefix']}_s{s}"
-                j = train(n, base, s, extra, lr=s_["lr"])
+                j = train(n, base, s, extra, lr=s_["lr"], epochs=s_["epochs"])
                 for split in ("test", "test2"):
                     evaluate(n, split, "spatial", ev, j)
     elif stage == "transformer":
