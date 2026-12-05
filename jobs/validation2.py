@@ -16,6 +16,7 @@ Stages (python jobs/validation2.py STAGE [--submit]; existing runs / outputs are
   spatial_epochs 2000-epoch run per method at its selected lr, seed 0, validation (select_epochs.py)
   spatial_tuned  5 seeds at the selected lr and training length (outputs/spatial_final_selection.json)
   transformer SceneTransformer policy for 6 methods, path-only route, seed 0, test and test2
+  tf_lr       Transformer lr sweep (val, seed 0) for UNW/UNW_HN/AWR/CQL + seeds 1-2 for the two fix baselines
   spatial_lr  learning-rate sweep (LR_GRID) per method, path-only route, seed 0, validation
   spatial   timing-free route input + no goal features: all arms, SPATIAL_SEEDS, test and test2
   hnnorm    hard negatives on the unweighted BC: 6 configs (margin x hinge weight) x 5 seeds, val + test
@@ -34,7 +35,8 @@ A1, A2, A3, A3OLD, A4, CTL = ("step2_bca_w256d4", "step3_sbc_drop10_w256d4", "st
                               "step3_sbcsw100_drop10_w256d4")
 EGO = ["--ego_history", "mean"]
 SPLIT["test2"] = "../splits/test2.txt"
-LR_GRID = (3e-5, 1e-4, 3e-4, 1e-3)  # 1e-3 added: 4 of 7 methods peaked at 3e-4
+LR_GRID = (3e-5, 1e-4, 3e-4, 1e-3)
+TF_LR_GRID = (3e-5, 1e-4, 3e-4)  # Transformer sweep (1e-3 omitted: unstable for attention without warmup)  # 1e-3 added: 4 of 7 methods peaked at 3e-4
 SPATIAL_SEEDS = range(5)  # seed 0 pilot checked 2026-12-01; seeds 1-4 added
 UNW, UNW_HN, NORL = "step4_sbc_drop10_w256d4_normloss", "step4_hn1p10_m10_nb10_w256d4_normloss", "step4_bccql3p10_a10_bw100_w256d4_norl"
 
@@ -184,6 +186,32 @@ def main(stage):
             ev = ([] if base == A1 else EGO) + ["--route", "spatial", "--goal", "mean", "--arch", "transformer"]
             for split in ("test", "test2"):
                 evaluate(n, split, "spatial", ev, j)
+    elif stage == "tf_lr":
+        # Transformer: per-method lr on val (seed 0) for the add-on comparisons (UNW, UNW_HN, AWR, A4):
+        # the existing step8 run at its original lr plus the other values of TF_LR_GRID. The two fix
+        # baselines (A1, A2) keep their original lr and get seeds 1-2 now (they do not depend on the sweep).
+        DSP = "/w/20262/mnonna/ckpt/derived_spatial"
+        sp = ["--route_input", "spatial", "--drop_goal", "--derived", DSP, "--arch", "transformer"]
+        AWR = "step5_awr_t025_w256d4_normloss"
+        for base in (UNW, UNW_HN, AWR, A4):
+            short_ = re.sub(r'^step[0-9]_', '', base)
+            ev = EGO + ["--route", "spatial", "--goal", "mean", "--arch", "transformer"]
+            evaluate(f"step8_{short_}_tf_spatial_s0", "val", "spatial", ev)
+            lr0 = json.load(open(os.path.join(R, f"{base}_s0", "run_args.json")))["lr"]
+            for lr in TF_LR_GRID:
+                if abs(lr - lr0) / lr0 < 1e-6:
+                    continue
+                n = f"step9_{short_}_tf_spatial_lr{lr:.0e}".replace("e-0", "e") + "_s0"
+                extra = sp + (["--advantages", DSP + "/value_w256d4"] if base == AWR else [])
+                evaluate(n, "val", "spatial", ev, train(n, base, 0, extra, lr=lr))
+        for base in (A1, A2):
+            short_ = re.sub(r'^step[0-9]_', '', base)
+            ev = ([] if base == A1 else EGO) + ["--route", "spatial", "--goal", "mean", "--arch", "transformer"]
+            for s in (1, 2):
+                n = f"step8_{short_}_tf_spatial_s{s}"
+                j = train(n, base, s, sp)
+                for split in ("test", "test2"):
+                    evaluate(n, split, "spatial", ev, j)
     elif stage == "spatial_lr":
         # TA feedback: each method at its own best learning rate. Path-only route, seed 0, validation only:
         # the existing run at its original lr plus the two other values of LR_GRID; selection by val arrival.
