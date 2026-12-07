@@ -17,6 +17,7 @@ Stages (python jobs/validation2.py STAGE [--submit]; existing runs / outputs are
   spatial_tuned  5 seeds at the selected lr and training length (outputs/spatial_final_selection.json)
   transformer SceneTransformer policy for 6 methods, path-only route, seed 0, test and test2
   tf_lr       Transformer lr sweep (val, seed 0) for UNW/UNW_HN/AWR/CQL + seeds 1-2 for the two fix baselines
+  tf_seeds    Transformer seeds 0-2 at the selected lr (outputs/tf_lr_selection.json), test and test2
   spatial_lr  learning-rate sweep (LR_GRID) per method, path-only route, seed 0, validation
   spatial   timing-free route input + no goal features: all arms, SPATIAL_SEEDS, test and test2
   hnnorm    hard negatives on the unweighted BC: 6 configs (margin x hinge weight) x 5 seeds, val + test
@@ -210,6 +211,23 @@ def main(stage):
             for s in (1, 2):
                 n = f"step8_{short_}_tf_spatial_s{s}"
                 j = train(n, base, s, sp)
+                for split in ("test", "test2"):
+                    evaluate(n, split, "spatial", ev, j)
+    elif stage == "tf_seeds":
+        # Transformer: seeds 0-2 at each swept method's val-selected lr (outputs/tf_lr_selection.json),
+        # test and test2. Seed 0 at the original lr is the existing step8 run.
+        DSP = "/w/20262/mnonna/ckpt/derived_spatial"
+        sp = ["--route_input", "spatial", "--drop_goal", "--derived", DSP, "--arch", "transformer"]
+        AWR = "step5_awr_t025_w256d4_normloss"
+        sel = json.load(open("/w/20262/mnonna/outputs/tf_lr_selection.json"))
+        for base in (UNW, UNW_HN, AWR, A4):
+            short_ = re.sub(r'^step[0-9]_', '', base)
+            s_ = sel[short_]
+            ev = EGO + ["--route", "spatial", "--goal", "mean", "--arch", "transformer"]
+            extra = sp + (["--advantages", DSP + "/value_w256d4"] if base == AWR else [])
+            for s in range(3):
+                n = f"{s_['prefix']}_s{s}"
+                j = train(n, base, s, extra, lr=s_["lr"])
                 for split in ("test", "test2"):
                     evaluate(n, split, "spatial", ev, j)
     elif stage == "spatial_lr":
