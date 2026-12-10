@@ -24,12 +24,9 @@ tag = lambda lr: f"{lr:.0e}".replace("e-0", "e")
 num = lambda x: f"{x:g}".replace(".", "")
 GROUPS = {
     "ego_history_unweighted": ([f"step10_sbc_drop00_w256d4_normloss_spatial_lr{tag(lr)}" for lr in (3e-5, 1e-4, 3e-4, 1e-3, 3e-3)], None),
-    "physical_unweighted": ([f"step10_sbc_drop10_w256d4_physloss_spatial_lr{tag(lr)}" for lr in (3e-5, 1e-4, 3e-4, 1e-3)], None),
     "ego_history_weighted": (["step7_bca_w256d4_spatial_lr3e3", "step7_bca_w256d4_spatial_lr1e2"], "step7_bca_w256d4_spatial_lr1e3"),
-    "hard_negatives": ([f"step10_hn1p10_m{num(m)}_nb{num(b)}_w256d4_normloss_spatial_lr3e4" for m in (0.5, 1.0, 2.0) for b in (0.3, 1.0, 3.0, 10.0)
-                        if (m, b) != (1.0, 1.0)], "step7_hn1p10_m10_nb10_w256d4_normloss_spatial_lr3e4"),
-    "awr": ([f"step10_awr_t{num(t)}_w256d4_normloss_spatial_lr1e4" for t in (0.1, 0.5, 1.0, 2.0)], "step6_awr_t025_w256d4_normloss_spatial"),
-    "cql": ([f"step10_bccql3p10_a{a}_bw{bw}_w256d4_spatial_lr1e4" for a, bw in ((1, 100), (3, 100), (30, 100), (10, 30), (10, 300))],
+    "awr": ([f"step10_awr_t{num(t)}_w256d4_normloss_spatial_lr1e4" for t in (0.1, 1.0)], "step6_awr_t025_w256d4_normloss_spatial"),
+    "cql": ([f"step10_bccql3p10_a{a}_bw{bw}_w256d4_spatial_lr1e4" for a, bw in ((1, 100), (30, 100), (10, 300))],
             "step7_bccql3p10_a10_bw100_w256d4_spatial_lr1e4"),
 }
 print(f"reference: BC, unweighted (selected lr) val {arrival('step7_sbc_drop10_w256d4_normloss_spatial_lr3e4'):.2f}")

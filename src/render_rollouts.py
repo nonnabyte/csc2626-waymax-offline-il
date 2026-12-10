@@ -207,7 +207,7 @@ def figure(args):
                Line2D([], [], color=BLUE, lw=2.0, label="policy's path"),
                Patch(facecolor=BLUE, edgecolor=INK, linewidth=0.5, label="ego after 8 s"), Patch(facecolor=RED, edgecolor=INK, linewidth=0.5, label="ego at the failure"),
                Patch(facecolor="#9e9e9e", label="other agents"), Line2D([], [], color="#4d4d4d", lw=1.2, label="road edge")]
-    fig.legend(handles=handles, loc="lower center", ncol=6, fontsize=9.5, handlelength=1.6, columnspacing=1.2,
+    fig.legend(handles=handles, loc="lower center", ncol=6, fontsize=8.8, handlelength=1.5, columnspacing=1.0, handletextpad=0.5,
                bbox_to_anchor=(0.5, 0.0))
     fig.subplots_adjust(left=0.035, right=0.995, top=1 - 0.2 / (2.28 * n + 0.42), bottom=0.34 / (2.28 * n + 0.42), wspace=0.03, hspace=0.04)
     for ext in ("pdf", "png"):

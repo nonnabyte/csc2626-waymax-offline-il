@@ -153,6 +153,17 @@ def main(stage):
         for a, bw in ((1, 100), (30, 100), (10, 300)):
             n = f"step10_bccql3p10_a{a}_bw{bw}_w256d4_spatial_lr1e4_s0"
             evaluate(n, "val", "spatial", EGO + rt, train(n, A4, 0, sp + ["--cql_alpha", str(a), "--bc_weight", str(bw)], lr=1e-4))
+    elif stage == "awrtau":
+        # follow-up to `revision` (e): AWR at tau 0.1 scored above the unweighted BC on val with seed 0, so it gets
+        # the same 5 seeds on test and test2 as every reported method.
+        DSP = "/w/20262/mnonna/ckpt/derived_spatial"
+        sp = ["--route_input", "spatial", "--drop_goal", "--derived", DSP]
+        rt = ["--route", "spatial", "--goal", "mean"]
+        for s in range(5):
+            n = f"step10_awr_t01_w256d4_normloss_spatial_lr1e4_s{s}"
+            j = train(n, "step5_awr_t025_w256d4_normloss", s, sp + ["--advantages", DSP + "/value_w256d4", "--awr_tau", "0.1"], lr=1e-4)
+            for split in ("test", "test2"):
+                evaluate(n, split, "spatial", EGO + rt, j)
     elif stage == "bcloss":
         for s in range(5):
             n = f"step4_{short(A2)}_normloss_s{s}"
