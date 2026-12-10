@@ -120,37 +120,36 @@ def main(stage):
                 n = f"step4_{short(base)}_{tag}_s{s}"
                 evaluate(n, "test", "egomean", EGO, train(n, base, s, extra, lr=lr))
     elif stage == "revision":
+        # Cut to what fits the remaining time (single large-memory GPU node; a val evaluation takes ~2 h).
+        # Order = packing order of jobs/pack_stage.py (3 trainings per job).
         DSP = "/w/20262/mnonna/ckpt/derived_spatial"
         sp = ["--route_input", "spatial", "--drop_goal", "--derived", DSP]
         rt = ["--route", "spatial", "--goal", "mean"]
         AWR = "step5_awr_t025_w256d4_normloss"
         tag = lambda lr: f"{lr:.0e}".replace("e-0", "e")
         num = lambda x: f"{x:g}".replace(".", "")
-        # (a) ego history + unweighted loss: sbc trainer with ego_dropout 0 (no augmentation left)
-        for lr in LR_GRID + (3e-3,):
-            n = f"step10_sbc_drop00_w256d4_normloss_spatial_lr{tag(lr)}_s0"
-            evaluate(n, "val", "spatial", rt, train(n, UNW, 0, sp + ["--ego_dropout", "0"], lr=lr))
-        # (b) rarity weights removed, loss still in physical units
-        for lr in LR_GRID:
-            n = f"step10_sbc_drop10_w256d4_physloss_spatial_lr{tag(lr)}_s0"
-            evaluate(n, "val", "spatial", EGO + rt, train(n, A2, 0, sp + ["--bc_loss", "unweighted"], lr=lr))
-        # (c) BC with ego history: its selected lr (1e-3) was the edge of the grid
+        cell = lambda lr, s: f"step10_sbc_drop00_w256d4_normloss_spatial_lr{tag(lr)}_s{s}"
+        def cell_run(lr, s, splits):
+            j = train(cell(lr, s), UNW, s, sp + ["--ego_dropout", "0"], lr=lr)
+            for split in splits:
+                evaluate(cell(lr, s), split, "spatial", rt, j)
+        # (a) ego history + unweighted loss (sbc trainer, ego_dropout 0): lr sweep on val with seed 0 ...
+        cell_run(3e-5, 0, ["val"])
+        cell_run(1e-4, 0, ["val"]); cell_run(3e-4, 0, ["val", "test", "test2"]); cell_run(1e-3, 0, ["val"])
+        cell_run(3e-3, 0, ["val"])
+        # (c) BC with ego history above its selected lr (1e-3, the edge of the grid)
         for lr in (3e-3, 1e-2):
             n = f"step7_bca_w256d4_spatial_lr{tag(lr)}_s0"
             evaluate(n, "val", "spatial", rt, train(n, A1, 0, sp, lr=lr))
-        # (d) hard negatives on the unweighted BC, at its selected lr (3e-4); (1, 1) is the reported config
-        for m in (0.5, 1.0, 2.0):
-            for b in (0.3, 1.0, 3.0, 10.0):
-                if (m, b) == (1.0, 1.0):
-                    continue
-                n = f"step10_hn1p10_m{num(m)}_nb{num(b)}_w256d4_normloss_spatial_lr3e4_s0"
-                evaluate(n, "val", "spatial", EGO + rt, train(n, UNW_HN, 0, sp + ["--hinge_margin", str(m), "--hinge_weight", str(b)], lr=3e-4))
-        # (e) AWR temperature at its selected lr (1e-4); 0.25 is the reported config
-        for t in (0.1, 0.5, 1.0, 2.0):
+        # ... and (a) seeds 1-4 at 3e-4, the lr of the unweighted BC it is compared with (no time to wait for the sweep)
+        for s in range(1, 5):
+            cell_run(3e-4, s, ["test", "test2"])
+        # (e) AWR temperature below and above the reported 0.25, at its selected lr
+        for t in (0.1, 1.0):
             n = f"step10_awr_t{num(t)}_w256d4_normloss_spatial_lr1e4_s0"
             evaluate(n, "val", "spatial", EGO + rt, train(n, AWR, 0, sp + ["--advantages", DSP + "/value_w256d4", "--awr_tau", str(t)], lr=1e-4))
-        # (f) CQL at its selected lr (1e-4); (alpha 10, BC weight 100) is the reported config
-        for a, bw in ((1, 100), (3, 100), (30, 100), (10, 30), (10, 300)):
+        # (f) CQL regularizer weight and BC weight around the reported (10, 100), at its selected lr
+        for a, bw in ((1, 100), (30, 100), (10, 300)):
             n = f"step10_bccql3p10_a{a}_bw{bw}_w256d4_spatial_lr1e4_s0"
             evaluate(n, "val", "spatial", EGO + rt, train(n, A4, 0, sp + ["--cql_alpha", str(a), "--bc_weight", str(bw)], lr=1e-4))
     elif stage == "bcloss":
