@@ -13,6 +13,8 @@
 source /w/20262/mnonna/env.sh ml
 cd /w/20262/mnonna/csc2626/src
 LIST="$1"
+# each run gets its share of the cores: unset, every process starts one thread per core of the node
+export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4
 echo "commit $(git rev-parse --short HEAD)$(git diff --quiet -- . ../third_party ../jobs || echo -dirty) on $(hostname)"; cat "$LIST"
 while read -r line; do
   set -- $line

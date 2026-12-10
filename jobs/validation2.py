@@ -133,17 +133,18 @@ def main(stage):
             j = train(cell(lr, s), UNW, s, sp + ["--ego_dropout", "0"], lr=lr)
             for split in splits:
                 evaluate(cell(lr, s), split, "spatial", rt, j)
-        # (a) ego history + unweighted loss (sbc trainer, ego_dropout 0): lr sweep on val with seed 0 ...
+        # (a) ego history + unweighted loss (sbc trainer, ego_dropout 0). First the 5 seeds at 3e-4, the lr of the
+        # unweighted BC it is compared with (test, test2; no time to wait for a sweep), then the val lr check.
         cell_run(3e-5, 0, ["val"])
-        cell_run(1e-4, 0, ["val"]); cell_run(3e-4, 0, ["val", "test", "test2"]); cell_run(1e-3, 0, ["val"])
-        cell_run(3e-3, 0, ["val"])
-        # (c) BC with ego history above its selected lr (1e-3, the edge of the grid)
-        for lr in (3e-3, 1e-2):
-            n = f"step7_bca_w256d4_spatial_lr{tag(lr)}_s0"
-            evaluate(n, "val", "spatial", rt, train(n, A1, 0, sp, lr=lr))
-        # ... and (a) seeds 1-4 at 3e-4, the lr of the unweighted BC it is compared with (no time to wait for the sweep)
+        cell_run(3e-4, 0, ["val", "test", "test2"])
         for s in range(1, 5):
             cell_run(3e-4, s, ["test", "test2"])
+        # (c) BC with ego history above its selected lr (1e-3, the edge of the grid)
+        base = lambda lr: evaluate(f"step7_bca_w256d4_spatial_lr{tag(lr)}_s0", "val", "spatial", rt,
+                                   train(f"step7_bca_w256d4_spatial_lr{tag(lr)}_s0", A1, 0, sp, lr=lr))
+        base(3e-3)
+        cell_run(1e-4, 0, ["val"]); cell_run(1e-3, 0, ["val"]); base(1e-2)
+        cell_run(3e-3, 0, ["val"])
         # (e) AWR temperature below and above the reported 0.25, at its selected lr
         for t in (0.1, 1.0):
             n = f"step10_awr_t{num(t)}_w256d4_normloss_spatial_lr1e4_s0"
